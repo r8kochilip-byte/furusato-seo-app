@@ -18,7 +18,7 @@ RAKUTEN_ACCESS_KEY = st.secrets.get("RAKUTEN_ACCESS_KEY", "").strip()
 DEFAULT_GAS_URL = "https://script.google.com/a/macros/uproject.jp/s/AKfycby6Vdg2dTPIldJ2pl99M9NXiEjUKLCmTBOf72odGuscQDrt6zmyTXlFJCgSsE2AuQRvCQ/exec"
 SCRAPINGANT_API_KEY = "25082eaa554e4bb498a613df0a3648e1"
 
-# --- デザイン・スタイル設定（レポート整形強化） ---
+# --- デザイン・スタイル設定 ---
 st.markdown("""
 <style>
     @import url('https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap');
@@ -33,11 +33,16 @@ st.markdown("""
     .hero-card {
         background: #ffffff; border-radius: 18px; padding: 24px; box-shadow: 0 10px 30px rgba(184, 46, 62, 0.12); margin-bottom: 25px; border: 2px solid #f7d5cd; border-top: 6px solid #b82e3e;
     }
-    .hero-title { font-size: 26px !important; font-weight: 700; color: #b82e3e; margin-bottom: 6px; }
-    .hero-subtitle { font-size: 14px; color: #5a4b4e; line-height: 1.6; font-weight: 500; }
-    label, .stSelectbox label, .stTextInput label, .stRadio label, div[data-testid="stFileUploader"] label {
+    .hero-title { font-size: 26px !important; font-weight: 700; color: #b82e3e; margin-bottom: 8px; }
+    .hero-subtitle { font-size: 14px; color: #5a4b4e; line-height: 1.75; font-weight: 500; }
+    label, .stSelectbox label, .stTextInput label, .stRadio > label, div[data-testid="stFileUploader"] label {
         color: #b82e3e !important; font-weight: 700 !important; font-size: 16px !important;
     }
+    div[role="radiogroup"] { gap: 10px !important; }
+    div[role="radiogroup"] > label {
+        background-color: #ffffff !important; border: 1.5px solid #e6b8be !important; border-radius: 10px !important; padding: 10px 16px !important; box-shadow: 0 2px 6px rgba(184, 46, 62, 0.08) !important;
+    }
+    div[role="radiogroup"] > label p { color: #2c3e50 !important; font-weight: 700 !important; font-size: 15px !important; }
     div.stButton > button[kind="primary"] {
         background: linear-gradient(90deg, #b82e3e 0%, #c83246 100%) !important; color: #ffffff !important; font-weight: 700 !important; font-size: 18px !important; border: none !important; border-radius: 30px !important; padding: 14px 30px !important; box-shadow: 0 6px 20px rgba(184, 46, 62, 0.35) !important;
     }
@@ -65,7 +70,11 @@ st.markdown("""
 </style>
 <div class="hero-card">
     <div class="hero-title">🔍 ふるさと納税SEO分析システム</div>
-    <div class="hero-subtitle">AIが検索し、ふるさと納税の返礼品に関して具体的な修正案を作成します。</div>
+    <div class="hero-subtitle">
+        主要ポータルサイトの上位返礼品データをもとに、AIが市場のトレンドと勝ちパターンを分析します。<br>
+        そのまま使える商品名タイトル案やサムネイル画像の改善指示書など、寄附獲得に向けた具体的な修正案を自動作成します。<br>
+        改善したい返礼品のURLや画像を登録すれば、現状を踏まえたより精度の高い個別診断も可能です。
+    </div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -130,7 +139,6 @@ def parse_rakuten_html(html_text, keyword):
 
 def get_market_real_data(portal, keyword):
     items, source_note = [], "Web検索データ補完"
-    # 1. 楽天公式API（複数パターンで試行）
     if RAKUTEN_APP_ID:
         api_attempts = [
             ("https://app.rakuten.co.jp/services/api/IchibaItem/Search/20220601", {"applicationId": RAKUTEN_APP_ID, "keyword": f"ふるさと納税 {keyword}", "hits": 5, "sort": "-reviewCount"}, {}),
@@ -157,7 +165,6 @@ def get_market_real_data(portal, keyword):
             except Exception:
                 pass
 
-    # 2. 検索結果ページ直接解析（通常 → JS描画の2段階で確実に3〜5件取得）
     if len(items) < 3:
         encoded_kw = urllib.parse.quote(f"ふるさと納税 {keyword}")
         search_url = f"https://search.rakuten.co.jp/search/mall/{encoded_kw}/?s=4"
@@ -172,7 +179,6 @@ def get_market_real_data(portal, keyword):
                         break
             except Exception:
                 pass
-
     return items, source_note
 
 def get_candidate_models(deep_mode=False):
@@ -193,7 +199,6 @@ def get_candidate_models(deep_mode=False):
 
 def clean_ai_html(raw_text):
     text = re.sub(r"```[a-zA-Z]*", "", raw_text).replace("```", "")
-    # 思考メモ内の<h2>に引っかからないよう、本番の「<h2>1.」の一番最後の出現位置から切り出す
     matches = list(re.finditer(r"<h2[^>]*>\s*1[\.．]", text, re.IGNORECASE))
     if matches:
         text = text[matches[-1].start():]
@@ -208,7 +213,13 @@ portal_name = st.selectbox("1. 対象ポータルサイトを選択", ["楽天�
 search_keyword = st.text_input("2. 分析したいキーワードを入力", value="地鶏", placeholder="例：ハンバーグ、シャインマスカット、うなぎ")
 target_url = st.text_input("3. 改善したい特定の返礼品URLを入力（任意）", value="", placeholder="https://item.rakuten.co.jp/...")
 uploaded_files = st.file_uploader("4. 診断したい返礼品画像をアップロード（任意・最大10枚まで）", type=["jpg", "jpeg", "png"], accept_multiple_files=True)
-analysis_mode = st.radio("5. AI分析モードを選択（有料API対応）", ["⚡ 標準スピード分析（バランス重視）", "🧠 徹底ディープ分析（高精度・詳細戦略）"], horizontal=True)
+analysis_mode = st.radio(
+    "5. AI分析モードを選択",
+    [
+        "⚡ 標準スピード分析（目安：約20〜40秒）",
+        "🧠 徹底ディープ分析（目安：約1〜2分）"
+    ]
+)
 
 uploaded_images = []
 if uploaded_files:
@@ -352,7 +363,7 @@ if "analysis_result" in st.session_state:
 
     st.write("")
 
-    # --- Googleドキュメント作成ボタン（裏側でスプレッドシートにも連携・リンクはドキュメントのみ表示） ---
+    # --- Googleドキュメント作成ボタン（裏側でスプレッドシートにも連携） ---
     if res_obj.get("doc_url"):
         st.link_button("📄 生成されたGoogleドキュメントを開く", res_obj["doc_url"], use_container_width=True)
     else:
