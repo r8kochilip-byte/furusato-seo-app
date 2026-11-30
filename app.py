@@ -4,6 +4,7 @@ import datetime
 import urllib.parse
 import pandas as pd
 import time
+from concurrent.futures import ThreadPoolExecutor
 from bs4 import BeautifulSoup
 import requests
 import google.generativeai as genai
@@ -11,12 +12,12 @@ from PIL import Image
 
 st.set_page_config(page_title="ふるさと納税SEO分析システム", page_icon="🔍", layout="centered")
 
-# --- APIキー・連携URL設定 ---
-active_api_key = st.secrets.get("GEMINI_API_KEY", "AQ.Ab8RN6LTyB119_PMkFLetYei3bWC8-g7SqxuwrG2evupb59Y4g").strip()
+# --- APIキー・連携URL設定（Secretsから読み込み） ---
+active_api_key = st.secrets.get("GEMINI_API_KEY", "").strip()
 RAKUTEN_APP_ID = st.secrets.get("RAKUTEN_APP_ID", "").strip()
 RAKUTEN_ACCESS_KEY = st.secrets.get("RAKUTEN_ACCESS_KEY", "").strip()
 DEFAULT_GAS_URL = "https://script.google.com/a/macros/uproject.jp/s/AKfycby6Vdg2dTPIldJ2pl99M9NXiEjUKLCmTBOf72odGuscQDrt6zmyTXlFJCgSsE2AuQRvCQ/exec"
-SCRAPINGANT_API_KEY = "25082eaa554e4bb498a613df0a3648e1"
+SCRAPINGANT_API_KEY = st.secrets.get("SCRAPINGANT_API_KEY", "25082eaa554e4bb498a613df0a3648e1").strip()
 
 # --- デザイン・スタイル設定 ---
 st.markdown("""
@@ -85,11 +86,12 @@ def safe_decode_response(res):
         res.encoding = res.apparent_encoding or 'shift_jis'
         return res.text
 
+@st.cache_data(ttl=600, show_spinner=False)
 def scrape_target_page(url):
     if not url or not url.startswith("http"):
         return None
     try:
-        res = requests.get("https://api.scrapingant.com/v2/general", params={'x-api-key': SCRAPINGANT_API_KEY, 'url': url, 'proxy_country': 'JP', 'browser': 'false'}, timeout=15)
+        res = requests.get("https://api.scrapingant.com/v2/general", params={'x-api-key': SCRAPINGANT_API_KEY, 'url': url, 'proxy_country': 'JP', 'browser': 'false'}, timeout=10)
         if res.status_code == 200:
             soup = BeautifulSoup(safe_decode_response(res), 'html.parser')
             title = soup.title.text.strip() if soup.title else "タイトル取得不可"
@@ -142,22 +144,22 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern):
             break
     return items
 
-def get_market_real_data(portal, keyword):
+@st.cache_data(ttl=600, show_spinner=False)
+def get_market_real_data(portal, keyword, app_id, access_key):
     items, source_note = [], "Web検索データ補完"
     q = urllib.parse.quote(keyword)
     q_furusato = urllib.parse.quote(f"ふるさと納税 {keyword}")
 
-    # 1. 楽天ふるさと納税を選んだ場合のみ、楽天公式APIを優先使用
-    if portal == "楽天ふるさと納税" and RAKUTEN_APP_ID:
+    if portal == "楽天ふるさと納税" and app_id:
         api_attempts = [
-            ("https://app.rakuten.co.jp/services/api/IchibaItem/Search/20220601", {"applicationId": RAKUTEN_APP_ID, "keyword": f"ふるさと納税 {keyword}", "hits": 5, "sort": "-reviewCount"}, {}),
-            ("https://openapi.rakuten.co.jp/ichibams/api/IchibaItem/Search/20220601", {"applicationId": RAKUTEN_APP_ID, "accessKey": RAKUTEN_ACCESS_KEY, "keyword": f"ふるさと納税 {keyword}", "hits": 5, "sort": "-reviewCount"}, {"Authorization": f"Bearer {RAKUTEN_ACCESS_KEY}"})
+            ("https://app.rakuten.co.jp/services/api/IchibaItem/Search/20220601", {"applicationId": app_id, "keyword": f"ふるさと納税 {keyword}", "hits": 5, "sort": "-reviewCount"}, {}),
+            ("https://openapi.rakuten.co.jp/ichibams/api/IchibaItem/Search/20220601", {"applicationId": app_id, "accessKey": access_key, "keyword": f"ふるさと納税 {keyword}", "hits": 5, "sort": "-reviewCount"}, {"Authorization": f"Bearer {access_key}"})
         ]
         for ep, params, headers in api_attempts:
             if items:
                 break
             try:
-                res = requests.get(ep, params=params, headers=headers, timeout=10)
+                res = requests.get(ep, params=params, headers=headers, timeout=6)
                 if res.status_code == 200:
                     for i, item_data in enumerate(res.json().get("Items", [])):
                         item = item_data.get("Item", item_data)
@@ -174,47 +176,49 @@ def get_market_real_data(portal, keyword):
             except Exception:
                 pass
 
-    # 2. ポータルサイト別の検索ページ設定
     portal_configs = {
-        "楽天ふるさと納税": (f"https://search.rakuten.co.jp/search/mall/{q_furusato}/?s=4", "https://search.rakuten.co.jp/", r'https://item\.rakuten\.co\.jp/[^/]+/[^/]+'),
-        "ふるさとチョイス": (f"https://www.furusato-tax.jp/search?q={q}", "https://www.furusato-tax.jp/", r'/product/detail/\d+'),
-        "さとふる": (f"https://www.satofull.jp/products/list.php?q={q}", "https://www.satofull.jp/", r'/products/detail\.php\?product_id=\d+'),
-        "ふるなび": (f"https://furunavi.jp/Product/Search?keyword={q}", "https://furunavi.jp/", r'/product_detail\.aspx\?pid=\d+'),
-        "Amazon": (f"https://www.amazon.co.jp/s?k={q_furusato}", "https://www.amazon.co.jp/", r'/dp/[A-Z0-9]{10}')
+        "楽天ふるさと納税": (f"https://search.rakuten.co.jp/search/mall/{q_furusato}/?s=4", "https://search.rakuten.co.jp/", r'https://item\.rakuten\.co\.jp/[^/]+/[^/]+', 'false'),
+        "ふるさとチョイス": (f"https://www.furusato-tax.jp/search?q={q}", "https://www.furusato-tax.jp/", r'/product/detail/\d+', 'true'),
+        "さとふる": (f"https://www.satofull.jp/products/list.php?q={q}", "https://www.satofull.jp/", r'/products/detail\.php\?product_id=\d+', 'true'),
+        "ふるなび": (f"https://furunavi.jp/Product/Search?keyword={q}", "https://furunavi.jp/", r'/product_detail\.aspx\?pid=\d+', 'true'),
+        "Amazon": (f"https://www.amazon.co.jp/s?k={q_furusato}", "https://www.amazon.co.jp/", r'/dp/[A-Z0-9]{10}', 'true')
     }
+    search_url, base_url, link_pattern, use_browser = portal_configs.get(portal, portal_configs["楽天ふるさと納税"])
 
-    search_url, base_url, link_pattern = portal_configs.get(portal, portal_configs["楽天ふるさと納税"])
-
-    # APIで取得できなかった場合、または楽天以外のポータルサイトの場合は直接解析
     if len(items) < 3:
-        for use_browser in ['false', 'true']:
-            try:
-                res = requests.get("https://api.scrapingant.com/v2/general", params={'x-api-key': SCRAPINGANT_API_KEY, 'url': search_url, 'proxy_country': 'JP', 'browser': use_browser}, timeout=25)
-                if res.status_code == 200:
-                    parsed = parse_portal_html(safe_decode_response(res), keyword, base_url, link_pattern)
-                    if len(parsed) >= 3:
-                        items = parsed
-                        source_note = f"{portal} 検索結果ページ直接解析"
-                        break
-            except Exception:
-                pass
+        try:
+            res = requests.get("https://api.scrapingant.com/v2/general", params={'x-api-key': SCRAPINGANT_API_KEY, 'url': search_url, 'proxy_country': 'JP', 'browser': use_browser}, timeout=16)
+            if res.status_code == 200:
+                parsed = parse_portal_html(safe_decode_response(res), keyword, base_url, link_pattern)
+                if parsed:
+                    items = parsed
+                    source_note = f"{portal} 検索結果ページ直接解析"
+        except Exception:
+            pass
 
     return items, source_note, search_url
 
-def get_candidate_models(deep_mode=False):
-    candidates = ['models/gemini-3.8-pro', 'models/gemini-3.8-flash'] if deep_mode else ['models/gemini-3.8-flash', 'models/gemini-3.8-pro']
+@st.cache_data(ttl=3600, show_spinner=False)
+def get_candidate_models(api_key, deep_mode=False):
+    genai.configure(api_key=api_key)
+    candidates = []
     try:
         available = [m.name for m in genai.list_models() if 'generateContent' in m.supported_generation_methods]
         available.sort(reverse=True)
-        target_key = 'pro' if deep_mode else 'flash'
+        # 標準モードは高速なflash系を最優先、ディープモードはpro系を最優先
+        primary_key = 'pro' if deep_mode else 'flash'
         for m in available:
-            if target_key in m.lower() and m not in candidates and '2.5' not in m and '1.5' not in m:
+            ml = m.lower()
+            if primary_key in ml and 'thinking' not in ml and '1.5' not in ml:
                 candidates.append(m)
         for m in available:
-            if m not in candidates and '2.5' not in m and '1.5' not in m:
+            ml = m.lower()
+            if m not in candidates and '1.5' not in ml:
                 candidates.append(m)
     except Exception:
         pass
+    if not candidates:
+        candidates = ['models/gemini-2.5-pro', 'models/gemini-2.5-flash'] if deep_mode else ['models/gemini-2.5-flash', 'models/gemini-2.0-flash']
     return candidates
 
 def clean_ai_html(raw_text):
@@ -259,13 +263,17 @@ if uploaded_files:
 # --- 分析実行ボタン ---
 if st.button("🚀 API実データ取得＆AI分析を開始する", type="primary", use_container_width=True):
     if not active_api_key:
-        st.error("🚨 Gemini APIキーが設定されていません。StreamlitのSecrets設定を確認してください。")
+        st.error("🚨 Gemini APIキーが設定されていません。StreamlitのSecrets設定（GEMINI_API_KEY）を確認してください。")
         st.stop()
 
-    with st.spinner(f"1/2 {portal_name} の市場データ（上位商品・レビュー・URL）を解析中..."):
-        target_data = scrape_target_page(target_url.strip())
+    with st.spinner(f"1/2 {portal_name} の市場データとURL情報を同時解析中..."):
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            f_market = executor.submit(get_market_real_data, portal_name, search_keyword, RAKUTEN_APP_ID, RAKUTEN_ACCESS_KEY)
+            f_target = executor.submit(scrape_target_page, target_url.strip())
+            items, data_source, fallback_search_url = f_market.result()
+            target_data = f_target.result()
+
         improvement_img = get_improvement_image_url(search_keyword)
-        items, data_source, fallback_search_url = get_market_real_data(portal_name, search_keyword)
 
         if not items:
             items = [
@@ -319,37 +327,56 @@ if st.button("🚀 API実データ取得＆AI分析を開始する", type="prima
 ・商品名は必ず <a href='商品URL' target='_blank' rel='noopener noreferrer'>商品名</a> でリンク化すること。
 {target_info_text}"""
 
-    with st.spinner("2/2 AIが市場データと画像を分析し、詳細レポートを執筆中..."):
-        genai.configure(api_key=active_api_key)
-        deep_mode = "徹底ディープ" in analysis_mode
-        prompt_parts = [combined_prompt] + (uploaded_images if uploaded_images else [])
-        report_html, last_error, used_model = "", "", ""
+    st.divider()
+    stream_status = st.empty()
+    stream_box = st.empty()
+    stream_status.info("✍️ AIが市場データと画像を分析し、レポートをリアルタイム執筆中...")
 
-        for model_name in get_candidate_models(deep_mode=deep_mode):
-            try:
-                response = genai.GenerativeModel(model_name).generate_content(prompt_parts)
-                text_parts = []
-                if hasattr(response, 'candidates') and response.candidates:
-                    for part in response.candidates[0].content.parts:
+    genai.configure(api_key=active_api_key)
+    deep_mode = "徹底ディープ" in analysis_mode
+    req_timeout = 90 if deep_mode else 45
+    prompt_parts = [combined_prompt] + (uploaded_images if uploaded_images else [])
+    report_html, last_error, used_model = "", "", ""
+
+    for model_name in get_candidate_models(active_api_key, deep_mode=deep_mode):
+        try:
+            response = genai.GenerativeModel(model_name).generate_content(
+                prompt_parts,
+                stream=True,
+                request_options={"timeout": req_timeout}
+            )
+            accumulated = ""
+            for chunk in response:
+                chunk_text = ""
+                if hasattr(chunk, 'candidates') and chunk.candidates:
+                    for part in chunk.candidates[0].content.parts:
                         if not getattr(part, 'thought', False) and getattr(part, 'text', ''):
-                            text_parts.append(part.text)
-                report_html = "".join(text_parts) if text_parts else response.text
+                            chunk_text += part.text
+                if chunk_text:
+                    accumulated += chunk_text
+                    if re.search(r"<h2[^>]*>\s*1[\.．]", accumulated, re.IGNORECASE):
+                        stream_box.markdown(f'<div class="report-card">{clean_ai_html(accumulated)}</div>', unsafe_allow_html=True)
+            if accumulated:
+                report_html = accumulated
                 used_model = model_name
                 break
-            except Exception as e:
-                last_error = str(e)
-                if any(k in last_error for k in ["404", "no longer available", "not found"]):
-                    continue
-                elif any(k in last_error for k in ["429", "ResourceExhausted"]):
-                    time.sleep(3)
-                    continue
-                break
+        except Exception as e:
+            last_error = str(e)
+            if any(k in last_error.lower() for k in ["404", "no longer available", "not found", "deadline", "timeout"]):
+                continue
+            elif any(k in last_error for k in ["429", "ResourceExhausted"]):
+                time.sleep(2)
+                continue
+            break
 
-        if not report_html:
-            st.error(f"🚨 APIエラーが発生しました。\n詳細: {last_error}")
-            st.stop()
+    stream_status.empty()
+    stream_box.empty()
 
-        report_text = clean_ai_html(report_html)
+    if not report_html:
+        st.error(f"🚨 APIエラーが発生しました。\n詳細: {last_error}")
+        st.stop()
+
+    report_text = clean_ai_html(report_html)
 
     st.session_state["analysis_result"] = {
         "portal": portal_name,
