@@ -95,7 +95,6 @@ def safe_decode_response(res):
 def scrape_target_page(url):
     if not url or not url.startswith("http"):
         return None
-    # 1. 通常アクセスで高速取得を試行
     for mode in ["direct", "scrapingant"]:
         try:
             if mode == "direct":
@@ -156,6 +155,14 @@ def extract_title_from_element(a_tag, parent_card):
 
 def parse_portal_html(html_text, keyword, base_url, link_pattern):
     soup = BeautifulSoup(html_text, 'html.parser')
+
+    # ヘッダー・フッター・ナビ・サイドバー（おすすめ枠・総合ランキング等）を事前に除外
+    for noise in soup.find_all(['header', 'footer', 'nav', 'aside']):
+        noise.decompose()
+
+    # 検索キーワードを単語リスト化（例: "地鶏 炭火焼" -> ["地鶏", "炭火焼"]）
+    kw_tokens = [w for w in re.split(r'[\s ]+', keyword.strip()) if w]
+
     items, seen_urls, rank = [], set(), 1
     for a in soup.find_all('a', href=re.compile(link_pattern, re.IGNORECASE)):
         raw_href = a.get('href', '')
@@ -178,6 +185,10 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern):
 
         title = extract_title_from_element(a, parent)
         if len(title) < 6:
+            continue
+
+        # キーワードが1つも含まれない無関係な商品（洗濯機など）をスキップ
+        if kw_tokens and not any(tok in title for tok in kw_tokens):
             continue
 
         seen_urls.add(href)
