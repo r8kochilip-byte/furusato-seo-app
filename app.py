@@ -91,7 +91,7 @@ def scrape_target_page(url):
     if not url or not url.startswith("http"):
         return None
     try:
-        res = requests.get("https://api.scrapingant.com/v2/general", params={'x-api-key': SCRAPINGANT_API_KEY, 'url': url, 'proxy_country': 'JP', 'browser': 'false'}, timeout=10)
+        res = requests.get("https://api.scrapingant.com/v2/general", params={'x-api-key': SCRAPINGANT_API_KEY, 'url': url, 'proxy_country': 'JP', 'browser': 'false'}, timeout=12)
         if res.status_code == 200:
             soup = BeautifulSoup(safe_decode_response(res), 'html.parser')
             title = soup.title.text.strip() if soup.title else "タイトル取得不可"
@@ -111,21 +111,66 @@ def get_improvement_image_url(keyword):
         return "https://images.unsplash.com/photo-1610832958506-aa56368176cf?auto=format&fit=crop&w=600&q=80"
     return "https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=600&q=80"
 
+def extract_title_from_element(a_tag, parent_card):
+    # 1. リンク自体のテキスト
+    title = re.sub(r'\s+', ' ', a_tag.get_text(" ", strip=True))
+    if len(title) >= 8:
+        return title
+    # 2. リンクのtitle属性
+    t_attr = (a_tag.get('title') or '').strip()
+    if len(t_attr) >= 8:
+        return t_attr
+    # 3. リンク内の画像alt属性
+    img = a_tag.find('img')
+    if img:
+        alt_text = (img.get('alt') or '').strip()
+        if len(alt_text) >= 8:
+            return alt_text
+    # 4. 親カード内の見出しや商品名クラス、画像altから取得
+    if parent_card:
+        for tag in parent_card.find_all(['h2', 'h3', 'h4', 'p', 'span', 'div'], class_=re.compile(r'title|name|ItemName|product', re.I)):
+            txt = re.sub(r'\s+', ' ', tag.get_text(" ", strip=True))
+            if len(txt) >= 8:
+                return txt
+        for heading in parent_card.find_all(['h2', 'h3', 'h4']):
+            txt = re.sub(r'\s+', ' ', heading.get_text(" ", strip=True))
+            if len(txt) >= 8:
+                return txt
+        p_img = parent_card.find('img')
+        if p_img:
+            alt_text = (p_img.get('alt') or '').strip()
+            if len(alt_text) >= 8:
+                return alt_text
+    return title
+
 def parse_portal_html(html_text, keyword, base_url, link_pattern):
     soup = BeautifulSoup(html_text, 'html.parser')
     items, seen_urls, rank = [], set(), 1
     for a in soup.find_all('a', href=re.compile(link_pattern)):
         raw_href = a.get('href', '')
-        href = urllib.parse.urljoin(base_url, raw_href).split('?')[0]
-        if 'satofull.jp' in base_url and 'product_id=' in raw_href:
-            href = urllib.parse.urljoin(base_url, raw_href)
-        title = a.get_text(" ", strip=True)
-        if href in seen_urls or len(title) < 8:
+        full_href = urllib.parse.urljoin(base_url, raw_href)
+        if 'satofull.jp' in base_url and 'product_id=' in full_href:
+            # さとふるは product_id のみ残してクリーンなURLにする
+            m_pid = re.search(r'product_id=\d+', full_href)
+            href = f"https://www.satofull.jp/products/detail.php?{m_pid.group(0)}" if m_pid else full_href.split('&')[0]
+        elif 'furunavi.jp' in base_url and 'pid=' in full_href:
+            m_pid = re.search(r'pid=\d+', full_href)
+            href = f"https://furunavi.jp/product_detail.aspx?{m_pid.group(0)}" if m_pid else full_href.split('&')[0]
+        else:
+            href = full_href.split('?')[0]
+
+        if href in seen_urls:
             continue
-        seen_urls.add(href)
-        parent = a.find_parent(['div', 'li', 'article'])
+
+        parent = a.find_parent(['li', 'article', 'div'])
         if parent and parent.parent:
             parent = parent.parent
+
+        title = extract_title_from_element(a, parent)
+        if len(title) < 6:
+            continue
+
+        seen_urls.add(href)
         card_text = parent.get_text(" ", strip=True) if parent else title
         price_m = re.search(r'([0-9,]+)\s*円', card_text)
         price = int(price_m.group(1).replace(',', '')) if price_m else 10000
@@ -133,8 +178,9 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern):
         rev_count = int(rev_m.group(1).replace(',', '')) if rev_m else 0
         score_m = re.search(r'\b([3-5]\.\d{1,2})\b', card_text)
         rev_score = float(score_m.group(1)) if score_m else 0.0
+
         items.append({
-            'オーガニック順位': rank, '商品名': title, '商品名文字数': len(title),
+            'オーガニック順位': rank, '商品名': title[:120], '商品名文字数': len(title),
             'キーワード重複回数': title.count(keyword), '寄付金額': price,
             'レビュー数': rev_count, 'レビュー評価': rev_score,
             '説明文文字数': len(title), '商品URL': href
@@ -159,7 +205,7 @@ def get_market_real_data(portal, keyword, app_id, access_key):
             if items:
                 break
             try:
-                res = requests.get(ep, params=params, headers=headers, timeout=6)
+                res = requests.get(ep, params=params, headers=headers, timeout=8)
                 if res.status_code == 200:
                     for i, item_data in enumerate(res.json().get("Items", [])):
                         item = item_data.get("Item", item_data)
@@ -187,7 +233,8 @@ def get_market_real_data(portal, keyword, app_id, access_key):
 
     if len(items) < 3:
         try:
-            res = requests.get("https://api.scrapingant.com/v2/general", params={'x-api-key': SCRAPINGANT_API_KEY, 'url': search_url, 'proxy_country': 'JP', 'browser': use_browser}, timeout=16)
+            # ブラウザ描画の完了を待つためタイムアウトを30秒に設定
+            res = requests.get("https://api.scrapingant.com/v2/general", params={'x-api-key': SCRAPINGANT_API_KEY, 'url': search_url, 'proxy_country': 'JP', 'browser': use_browser}, timeout=30)
             if res.status_code == 200:
                 parsed = parse_portal_html(safe_decode_response(res), keyword, base_url, link_pattern)
                 if parsed:
@@ -205,7 +252,6 @@ def get_candidate_models(api_key, deep_mode=False):
     try:
         available = [m.name for m in genai.list_models() if 'generateContent' in m.supported_generation_methods]
         available.sort(reverse=True)
-        # 標準モードは高速なflash系を最優先、ディープモードはpro系を最優先
         primary_key = 'pro' if deep_mode else 'flash'
         for m in available:
             ml = m.lower()
