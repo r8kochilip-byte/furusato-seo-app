@@ -109,16 +109,21 @@ def get_improvement_image_url(keyword):
         return "https://images.unsplash.com/photo-1610832958506-aa56368176cf?auto=format&fit=crop&w=600&q=80"
     return "https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=600&q=80"
 
-def parse_rakuten_html(html_text, keyword):
+def parse_portal_html(html_text, keyword, base_url, link_pattern):
     soup = BeautifulSoup(html_text, 'html.parser')
     items, seen_urls, rank = [], set(), 1
-    for a in soup.find_all('a', href=re.compile(r'https://item\.rakuten\.co\.jp/[^/]+/[^/]+')):
-        href = a.get('href', '').split('?')[0]
+    for a in soup.find_all('a', href=re.compile(link_pattern)):
+        raw_href = a.get('href', '')
+        href = urllib.parse.urljoin(base_url, raw_href).split('?')[0]
+        if 'satofull.jp' in base_url and 'product_id=' in raw_href:
+            href = urllib.parse.urljoin(base_url, raw_href)
         title = a.get_text(" ", strip=True)
-        if href in seen_urls or len(title) < 10:
+        if href in seen_urls or len(title) < 8:
             continue
         seen_urls.add(href)
-        parent = a.find_parent('div', class_=re.compile(r'searchresultitem|dui-card|item')) or a.parent.parent
+        parent = a.find_parent(['div', 'li', 'article'])
+        if parent and parent.parent:
+            parent = parent.parent
         card_text = parent.get_text(" ", strip=True) if parent else title
         price_m = re.search(r'([0-9,]+)\s*円', card_text)
         price = int(price_m.group(1).replace(',', '')) if price_m else 10000
@@ -139,7 +144,11 @@ def parse_rakuten_html(html_text, keyword):
 
 def get_market_real_data(portal, keyword):
     items, source_note = [], "Web検索データ補完"
-    if RAKUTEN_APP_ID:
+    q = urllib.parse.quote(keyword)
+    q_furusato = urllib.parse.quote(f"ふるさと納税 {keyword}")
+
+    # 1. 楽天ふるさと納税を選んだ場合のみ、楽天公式APIを優先使用
+    if portal == "楽天ふるさと納税" and RAKUTEN_APP_ID:
         api_attempts = [
             ("https://app.rakuten.co.jp/services/api/IchibaItem/Search/20220601", {"applicationId": RAKUTEN_APP_ID, "keyword": f"ふるさと納税 {keyword}", "hits": 5, "sort": "-reviewCount"}, {}),
             ("https://openapi.rakuten.co.jp/ichibams/api/IchibaItem/Search/20220601", {"applicationId": RAKUTEN_APP_ID, "accessKey": RAKUTEN_ACCESS_KEY, "keyword": f"ふるさと納税 {keyword}", "hits": 5, "sort": "-reviewCount"}, {"Authorization": f"Bearer {RAKUTEN_ACCESS_KEY}"})
@@ -165,21 +174,32 @@ def get_market_real_data(portal, keyword):
             except Exception:
                 pass
 
+    # 2. ポータルサイト別の検索ページ設定
+    portal_configs = {
+        "楽天ふるさと納税": (f"https://search.rakuten.co.jp/search/mall/{q_furusato}/?s=4", "https://search.rakuten.co.jp/", r'https://item\.rakuten\.co\.jp/[^/]+/[^/]+'),
+        "ふるさとチョイス": (f"https://www.furusato-tax.jp/search?q={q}", "https://www.furusato-tax.jp/", r'/product/detail/\d+'),
+        "さとふる": (f"https://www.satofull.jp/products/list.php?q={q}", "https://www.satofull.jp/", r'/products/detail\.php\?product_id=\d+'),
+        "ふるなび": (f"https://furunavi.jp/Product/Search?keyword={q}", "https://furunavi.jp/", r'/product_detail\.aspx\?pid=\d+'),
+        "Amazon": (f"https://www.amazon.co.jp/s?k={q_furusato}", "https://www.amazon.co.jp/", r'/dp/[A-Z0-9]{10}')
+    }
+
+    search_url, base_url, link_pattern = portal_configs.get(portal, portal_configs["楽天ふるさと納税"])
+
+    # APIで取得できなかった場合、または楽天以外のポータルサイトの場合は直接解析
     if len(items) < 3:
-        encoded_kw = urllib.parse.quote(f"ふるさと納税 {keyword}")
-        search_url = f"https://search.rakuten.co.jp/search/mall/{encoded_kw}/?s=4"
         for use_browser in ['false', 'true']:
             try:
                 res = requests.get("https://api.scrapingant.com/v2/general", params={'x-api-key': SCRAPINGANT_API_KEY, 'url': search_url, 'proxy_country': 'JP', 'browser': use_browser}, timeout=25)
                 if res.status_code == 200:
-                    parsed = parse_rakuten_html(safe_decode_response(res), keyword)
+                    parsed = parse_portal_html(safe_decode_response(res), keyword, base_url, link_pattern)
                     if len(parsed) >= 3:
                         items = parsed
-                        source_note = "検索結果ページ直接解析（実URL・レビュー取得）"
+                        source_note = f"{portal} 検索結果ページ直接解析"
                         break
             except Exception:
                 pass
-    return items, source_note
+
+    return items, source_note, search_url
 
 def get_candidate_models(deep_mode=False):
     candidates = ['models/gemini-3.8-pro', 'models/gemini-3.8-flash'] if deep_mode else ['models/gemini-3.8-flash', 'models/gemini-3.8-pro']
@@ -211,7 +231,7 @@ def clean_ai_html(raw_text):
 # --- 入力エリア ---
 portal_name = st.selectbox("1. 対象ポータルサイトを選択", ["楽天ふるさと納税", "ふるさとチョイス", "さとふる", "ふるなび", "Amazon"])
 search_keyword = st.text_input("2. 分析したいキーワードを入力", value="地鶏", placeholder="例：ハンバーグ、シャインマスカット、うなぎ")
-target_url = st.text_input("3. 改善したい特定の返礼品URLを入力（任意）", value="", placeholder="https://item.rakuten.co.jp/...")
+target_url = st.text_input("3. 改善したい特定の返礼品URLを入力（任意）", value="", placeholder="https://...")
 uploaded_files = st.file_uploader("4. 診断したい返礼品画像をアップロード（任意・最大10枚まで）", type=["jpg", "jpeg", "png"], accept_multiple_files=True)
 analysis_mode = st.radio(
     "5. AI分析モードを選択",
@@ -242,20 +262,18 @@ if st.button("🚀 API実データ取得＆AI分析を開始する", type="prima
         st.error("🚨 Gemini APIキーが設定されていません。StreamlitのSecrets設定を確認してください。")
         st.stop()
 
-    with st.spinner("1/2 市場データ（上位商品・レビュー・URL）を解析中..."):
+    with st.spinner(f"1/2 {portal_name} の市場データ（上位商品・レビュー・URL）を解析中..."):
         target_data = scrape_target_page(target_url.strip())
         improvement_img = get_improvement_image_url(search_keyword)
-        items, data_source = get_market_real_data(portal_name, search_keyword)
+        items, data_source, fallback_search_url = get_market_real_data(portal_name, search_keyword)
 
         if not items:
-            q = urllib.parse.quote(f"ふるさと納税 {search_keyword}")
-            search_link = f"https://search.rakuten.co.jp/search/mall/{q}/"
             items = [
-                {'オーガニック順位': 1, '商品名': f"【{portal_name}】{search_keyword} 人気大容量セット", '商品名文字数': 22, 'キーワード重複回数': 1, '寄付金額': 10000, 'レビュー数': 350, 'レビュー評価': 4.6, '説明文文字数': 50, '商品URL': search_link},
-                {'オーガニック順位': 2, '商品名': f"【{portal_name}】{search_keyword} 訳あり・小分けパック", '商品名文字数': 23, 'キーワード重複回数': 1, '寄付金額': 12000, 'レビュー数': 210, 'レビュー評価': 4.5, '説明文文字数': 50, '商品URL': search_link},
-                {'オーガニック順位': 3, '商品名': f"【{portal_name}】{search_keyword} 贈答用・プレミアム", '商品名文字数': 21, 'キーワード重複回数': 1, '寄付金額': 15000, 'レビュー数': 120, 'レビュー評価': 4.7, '説明文文字数': 50, '商品URL': search_link}
+                {'オーガニック順位': 1, '商品名': f"【{portal_name}】{search_keyword} 人気大容量セット", '商品名文字数': 22, 'キーワード重複回数': 1, '寄付金額': 10000, 'レビュー数': 350, 'レビュー評価': 4.6, '説明文文字数': 50, '商品URL': fallback_search_url},
+                {'オーガニック順位': 2, '商品名': f"【{portal_name}】{search_keyword} 訳あり・小分けパック", '商品名文字数': 23, 'キーワード重複回数': 1, '寄付金額': 12000, 'レビュー数': 210, 'レビュー評価': 4.5, '説明文文字数': 50, '商品URL': fallback_search_url},
+                {'オーガニック順位': 3, '商品名': f"【{portal_name}】{search_keyword} 贈答用・プレミアム", '商品名文字数': 21, 'キーワード重複回数': 1, '寄付金額': 15000, 'レビュー数': 120, 'レビュー評価': 4.7, '説明文文字数': 50, '商品URL': fallback_search_url}
             ]
-            data_source = "検索結果リンク補完（3商品）"
+            data_source = f"{portal_name} 検索結果リンク補完（3商品）"
 
         df = pd.DataFrame(items)
         real_data_text = f"【データ取得元: {data_source}】\n" + "\n".join([
