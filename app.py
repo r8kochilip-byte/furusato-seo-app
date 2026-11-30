@@ -19,6 +19,11 @@ RAKUTEN_ACCESS_KEY = st.secrets.get("RAKUTEN_ACCESS_KEY", "").strip()
 DEFAULT_GAS_URL = "https://script.google.com/a/macros/uproject.jp/s/AKfycby6Vdg2dTPIldJ2pl99M9NXiEjUKLCmTBOf72odGuscQDrt6zmyTXlFJCgSsE2AuQRvCQ/exec"
 SCRAPINGANT_API_KEY = st.secrets.get("SCRAPINGANT_API_KEY", "25082eaa554e4bb498a613df0a3648e1").strip()
 
+BROWSER_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Accept-Language": "ja,en-US;q=0.9,en;q=0.8"
+}
+
 # --- デザイン・スタイル設定 ---
 st.markdown("""
 <style>
@@ -90,20 +95,26 @@ def safe_decode_response(res):
 def scrape_target_page(url):
     if not url or not url.startswith("http"):
         return None
-    try:
-        res = requests.get(
-            "https://api.scrapingant.com/v2/general",
-            params={'x-api-key': SCRAPINGANT_API_KEY, 'url': url, 'proxy_country': 'JP', 'proxy_type': 'residential', 'browser': 'false'},
-            timeout=15
-        )
-        if res.status_code == 200:
-            soup = BeautifulSoup(safe_decode_response(res), 'html.parser')
-            title = soup.title.text.strip() if soup.title else "タイトル取得不可"
-            meta = soup.find('meta', {'name': 'description'}) or soup.find('meta', {'property': 'og:description'})
-            desc = meta.get('content', '').strip() if meta else ""
-            return {"url": url, "title": title, "description": desc[:250]}
-    except Exception:
-        pass
+    # 1. 通常アクセスで高速取得を試行
+    for mode in ["direct", "scrapingant"]:
+        try:
+            if mode == "direct":
+                res = requests.get(url, headers=BROWSER_HEADERS, timeout=8)
+            else:
+                res = requests.get(
+                    "https://api.scrapingant.com/v2/general",
+                    params={'x-api-key': SCRAPINGANT_API_KEY, 'url': url, 'proxy_country': 'JP', 'browser': 'false'},
+                    timeout=15
+                )
+            if res.status_code == 200:
+                soup = BeautifulSoup(safe_decode_response(res), 'html.parser')
+                title = soup.title.text.strip() if soup.title else ""
+                if title and len(title) > 3:
+                    meta = soup.find('meta', {'name': 'description'}) or soup.find('meta', {'property': 'og:description'})
+                    desc = meta.get('content', '').strip() if meta else ""
+                    return {"url": url, "title": title, "description": desc[:250]}
+        except Exception:
+            pass
     return {"url": url, "title": "指定の返礼品", "description": "詳細はリンク先を参照"}
 
 def get_improvement_image_url(keyword):
@@ -143,69 +154,7 @@ def extract_title_from_element(a_tag, parent_card):
                 return alt_text
     return title
 
-def parse_amazon_html(html_text, keyword):
-    soup = BeautifulSoup(html_text, 'html.parser')
-    items, seen_asins, rank = [], set(), 1
-    cards = soup.find_all('div', {'data-component-type': 's-search-result'})
-    for card in cards:
-        asin = (card.get('data-asin') or '').strip()
-        if not asin or asin in seen_asins:
-            continue
-        # タイトル抽出
-        h2 = card.find('h2')
-        title = re.sub(r'\s+', ' ', h2.get_text(" ", strip=True)) if h2 else ""
-        if len(title) < 6:
-            img = card.find('img', class_='s-image')
-            title = (img.get('alt') or '').strip() if img else ""
-        if len(title) < 6:
-            continue
-
-        seen_asins.add(asin)
-        href = f"https://www.amazon.co.jp/dp/{asin}"
-        card_text = card.get_text(" ", strip=True)
-
-        # 価格抽出
-        price_el = card.find('span', class_='a-price-whole')
-        if price_el:
-            p_digits = re.sub(r'[^\d]', '', price_el.get_text())
-            price = int(p_digits) if p_digits else 10000
-        else:
-            price_m = re.search(r'[￥¥]\s*([0-9,]+)', card_text)
-            price = int(price_m.group(1).replace(',', '')) if price_m else 10000
-
-        # レビュー評価抽出（例: 5つ星のうち4.5）
-        score_m = re.search(r'5つ星のうち\s*([1-5]\.\d)', card_text)
-        rev_score = float(score_m.group(1)) if score_m else 0.0
-
-        # レビュー件数抽出
-        rev_count = 0
-        rev_link = card.find('a', href=re.compile(r'#customerReviews'))
-        if rev_link:
-            r_digits = re.sub(r'[^\d]', '', rev_link.get_text())
-            if r_digits:
-                rev_count = int(r_digits)
-        if rev_count == 0:
-            rev_m = re.search(r'[\(（]([0-9,]+)[\)）]', card_text)
-            if rev_m:
-                rev_count = int(rev_m.group(1).replace(',', ''))
-
-        items.append({
-            'オーガニック順位': rank, '商品名': title[:120], '商品名文字数': len(title),
-            'キーワード重複回数': title.count(keyword), '寄付金額': price,
-            'レビュー数': rev_count, 'レビュー評価': rev_score,
-            '説明文文字数': len(title), '商品URL': href
-        })
-        rank += 1
-        if rank > 5:
-            break
-    return items
-
 def parse_portal_html(html_text, keyword, base_url, link_pattern):
-    if 'amazon.co.jp' in base_url:
-        amazon_items = parse_amazon_html(html_text, keyword)
-        if amazon_items:
-            return amazon_items
-
     soup = BeautifulSoup(html_text, 'html.parser')
     items, seen_urls, rank = [], set(), 1
     for a in soup.find_all('a', href=re.compile(link_pattern, re.IGNORECASE)):
@@ -217,9 +166,6 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern):
         elif 'furunavi.jp' in base_url and 'pid=' in full_href.lower():
             m_pid = re.search(r'pid=\d+', full_href, re.IGNORECASE)
             href = f"https://furunavi.jp/product_detail.aspx?{m_pid.group(0)}" if m_pid else full_href.split('&')[0]
-        elif 'amazon.co.jp' in base_url:
-            m_asin = re.search(r'/dp/([A-Z0-9]{10})', full_href, re.IGNORECASE)
-            href = f"https://www.amazon.co.jp/dp/{m_asin.group(1)}" if m_asin else full_href.split('?')[0]
         else:
             href = full_href.split('?')[0]
 
@@ -260,6 +206,7 @@ def get_market_real_data(portal, keyword, app_id, access_key):
     q = urllib.parse.quote(keyword)
     q_furusato = urllib.parse.quote(f"ふるさと納税 {keyword}")
 
+    # 1. 楽天ふるさと納税は公式APIを最優先
     if portal == "楽天ふるさと納税" and app_id:
         api_attempts = [
             ("https://app.rakuten.co.jp/services/api/IchibaItem/Search/20220601", {"applicationId": app_id, "keyword": f"ふるさと納税 {keyword}", "hits": 5, "sort": "-reviewCount"}, {}),
@@ -286,16 +233,28 @@ def get_market_real_data(portal, keyword, app_id, access_key):
             except Exception:
                 pass
 
-    # (検索URL, ベースURL, リンク正規表現, browser描画有無, 待機するCSSセレクタ, プロキシ種別)
+    # (検索URL, ベースURL, リンク正規表現, browser描画有無, 待機するCSSセレクタ)
     portal_configs = {
-        "楽天ふるさと納税": (f"https://search.rakuten.co.jp/search/mall/{q_furusato}/?s=4", "https://search.rakuten.co.jp/", r'https://item\.rakuten\.co\.jp/[^/]+/[^/]+', 'false', None, 'datacenter'),
-        "ふるさとチョイス": (f"https://www.furusato-tax.jp/search?q={q}", "https://www.furusato-tax.jp/", r'/product/detail/\d+/\d+', 'true', 'a[href*="/product/detail/"]', 'residential'),
-        "さとふる": (f"https://www.satofull.jp/products/list.php?q={q}", "https://www.satofull.jp/", r'/products/detail\.php.*product_id=\d+', 'true', 'a[href*="product_id="]', 'residential'),
-        "ふるなび": (f"https://furunavi.jp/Product/Search?keyword={q}", "https://furunavi.jp/", r'product_detail\.aspx.*pid=\d+', 'true', 'a[href*="pid="]', 'residential'),
-        "Amazon": (f"https://www.amazon.co.jp/s?k={q_furusato}", "https://www.amazon.co.jp/", r'/dp/[A-Z0-9]{10}', 'true', 'div[data-component-type="s-search-result"]', 'residential')
+        "楽天ふるさと納税": (f"https://search.rakuten.co.jp/search/mall/{q_furusato}/?s=4", "https://search.rakuten.co.jp/", r'https://item\.rakuten\.co\.jp/[^/]+/[^/]+', 'false', None),
+        "ふるさとチョイス": (f"https://www.furusato-tax.jp/search?q={q}", "https://www.furusato-tax.jp/", r'/product/detail/\d+/\d+', 'true', 'a[href*="/product/detail/"]'),
+        "さとふる": (f"https://www.satofull.jp/products/list.php?q={q}", "https://www.satofull.jp/", r'/products/detail\.php.*product_id=\d+', 'true', 'a[href*="product_id="]'),
+        "ふるなび": (f"https://furunavi.jp/Product/Search?keyword={q}", "https://furunavi.jp/", r'product_detail\.aspx.*pid=\d+', 'true', 'a[href*="pid="]')
     }
-    search_url, base_url, link_pattern, use_browser, wait_selector, proxy_type = portal_configs.get(portal, portal_configs["楽天ふるさと納税"])
+    search_url, base_url, link_pattern, use_browser, wait_selector = portal_configs.get(portal, portal_configs["楽天ふるさと納税"])
 
+    # 2. まず通常のブラウザ風アクセスで高速取得を試行（クレジット消費ゼロ）
+    if len(items) < 3:
+        try:
+            res = requests.get(search_url, headers=BROWSER_HEADERS, timeout=10)
+            if res.status_code == 200:
+                parsed = parse_portal_html(safe_decode_response(res), keyword, base_url, link_pattern)
+                if len(parsed) >= 3:
+                    items = parsed
+                    source_note = f"{portal} 検索ページ直接解析（高速取得）"
+        except Exception:
+            pass
+
+    # 3. 取れなかった場合のみ ScrapingAnt（標準プロキシ＋ブラウザ描画）で取得
     if len(items) < 3:
         attempts = [wait_selector, None] if (wait_selector and use_browser == 'true') else [None]
         for selector in attempts:
@@ -304,18 +263,17 @@ def get_market_real_data(portal, keyword, app_id, access_key):
                     'x-api-key': SCRAPINGANT_API_KEY,
                     'url': search_url,
                     'proxy_country': 'JP',
-                    'proxy_type': proxy_type,
                     'browser': use_browser
                 }
                 if selector:
                     params['wait_for_selector'] = selector
 
-                res = requests.get("https://api.scrapingant.com/v2/general", params=params, timeout=40)
+                res = requests.get("https://api.scrapingant.com/v2/general", params=params, timeout=35)
                 if res.status_code == 200:
                     parsed = parse_portal_html(safe_decode_response(res), keyword, base_url, link_pattern)
                     if parsed:
                         items = parsed
-                        source_note = f"{portal} 検索結果ページ直接解析（住宅用プロキシ）" if proxy_type == 'residential' else f"{portal} 検索結果ページ直接解析"
+                        source_note = f"{portal} 検索結果ページ直接解析"
                         break
             except Exception:
                 pass
@@ -356,7 +314,7 @@ def clean_ai_html(raw_text):
     return "\n".join([line.strip() for line in text.split('\n') if line.strip() != ""])
 
 # --- 入力エリア ---
-portal_name = st.selectbox("1. 対象ポータルサイトを選択", ["楽天ふるさと納税", "ふるさとチョイス", "さとふる", "ふるなび", "Amazon"])
+portal_name = st.selectbox("1. 対象ポータルサイトを選択", ["楽天ふるさと納税", "ふるさとチョイス", "さとふる", "ふるなび"])
 search_keyword = st.text_input("2. 分析したいキーワードを入力", value="地鶏", placeholder="例：ハンバーグ、シャインマスカット、うなぎ")
 target_url = st.text_input("3. 改善したい特定の返礼品URLを入力（任意）", value="", placeholder="https://...")
 uploaded_files = st.file_uploader("4. 診断したい返礼品画像をアップロード（任意・最大10枚まで）", type=["jpg", "jpeg", "png"], accept_multiple_files=True)
