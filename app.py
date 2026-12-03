@@ -77,12 +77,28 @@ st.markdown("""
 <div class="hero-card">
     <div class="hero-title">🔍 ふるさと納税SEO分析システム</div>
     <div class="hero-subtitle">
-        主要ポータルサイトの上位返礼品データをもとに、AIが市場のトレンドと勝ちパターンを分析します。<br>
+        主要ポータルサイトの上位返礼品データ（PR広告枠を除外した純粋な検索順位）をもとに、AIが市場のトレンドと勝ちパターンを分析します。<br>
         そのまま使える商品名タイトル案やサムネイル画像の改善指示書など、寄附獲得に向けた具体的な修正案を自動作成します。<br>
         改善したい返礼品のURLや画像を登録すれば、現状を踏まえたより精度の高い個別診断も可能です。
     </div>
 </div>
 """, unsafe_allow_html=True)
+
+def safe_int(val, default=0):
+    try:
+        if val is None:
+            return default
+        return int(float(str(val).replace(',', '').strip()))
+    except Exception:
+        return default
+
+def safe_float(val, default=0.0):
+    try:
+        if val is None:
+            return default
+        return float(str(val).replace(',', '').strip())
+    except Exception:
+        return default
 
 def safe_decode_response(res):
     try:
@@ -90,6 +106,41 @@ def safe_decode_response(res):
     except UnicodeDecodeError:
         res.encoding = res.apparent_encoding or 'shift_jis'
         return res.text
+
+def is_pr_or_ad_item(raw_href, a_tag, parent_card, title):
+    """PR枠・広告枠（楽天RPPや各ポータルのスポンサー枠）を判定して除外する"""
+    href_lower = (raw_href or "").lower()
+    # 1. 広告・リダイレクト系URLの除外
+    ad_url_patterns = [
+        "rd.rakuten.co.jp", "r.rakuten.co.jp", "ias.rakuten.co.jp",
+        "rpp", "ad_type=", "sponsored", "promotion", "is_pr=", "pr_flg="
+    ]
+    if any(p in href_lower for p in ad_url_patterns):
+        return True
+
+    # 2. タイトル内のPR表記チェック
+    if re.search(r'(^|[\s\[\【\(（])(PR|広告|スポンサー)([\s\]\】\)）]|$)', title, re.IGNORECASE):
+        return True
+
+    # 3. 親カード内のHTMLクラス名・属性・バッジテキストでPR枠を判定
+    if parent_card:
+        # クラス名やdata属性に広告系ワードが含まれるか
+        card_classes = " ".join(parent_card.get("class", [])).lower()
+        if any(k in card_classes for k in ["rpp", "sponsor", "pr-item", "ad-item", "promotion", "cpc"]):
+            return True
+        if parent_card.get("data-rpp") or parent_card.get("data-ad") or parent_card.get("data-pr"):
+            return True
+
+        # カード内のバッジ要素（span, div, p等）に「PR」「広告」「スポンサー」があるか
+        for badge in parent_card.find_all(['span', 'div', 'p', 'em', 'i', 'label']):
+            b_text = badge.get_text(strip=True)
+            if b_text in ["PR", "【PR】", "[PR]", "広告", "スポンサー", "プロモーション", "PR枠"]:
+                return True
+            b_cls = " ".join(badge.get("class", [])).lower()
+            if any(k in b_cls for k in ["pr-badge", "ad-badge", "rpp", "sponsor"]):
+                return True
+
+    return False
 
 @st.cache_data(ttl=600, show_spinner=False)
 def scrape_target_page(url):
@@ -160,7 +211,6 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern):
     for noise in soup.find_all(['header', 'footer', 'nav', 'aside']):
         noise.decompose()
 
-    # 検索キーワードを単語リスト化（例: "地鶏 炭火焼" -> ["地鶏", "炭火焼"]）
     kw_tokens = [w for w in re.split(r'[\s ]+', keyword.strip()) if w]
 
     items, seen_urls, rank = [], set(), 1
@@ -187,18 +237,22 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern):
         if len(title) < 6:
             continue
 
-        # キーワードが1つも含まれない無関係な商品（洗濯機など）をスキップ
+        # PR枠・広告枠を除外
+        if is_pr_or_ad_item(raw_href, a, parent, title):
+            continue
+
+        # キーワードが1つも含まれない無関係な商品をスキップ
         if kw_tokens and not any(tok in title for tok in kw_tokens):
             continue
 
         seen_urls.add(href)
         card_text = parent.get_text(" ", strip=True) if parent else title
         price_m = re.search(r'([0-9,]+)\s*円', card_text)
-        price = int(price_m.group(1).replace(',', '')) if price_m else 10000
+        price = safe_int(price_m.group(1), 10000) if price_m else 10000
         rev_m = re.search(r'[\(（]?\s*([0-9,]+)\s*件\s*[\)）]?', card_text)
-        rev_count = int(rev_m.group(1).replace(',', '')) if rev_m else 0
+        rev_count = safe_int(rev_m.group(1), 0) if rev_m else 0
         score_m = re.search(r'\b([3-5]\.\d{1,2})\b', card_text)
-        rev_score = float(score_m.group(1)) if score_m else 0.0
+        rev_score = safe_float(score_m.group(1), 0.0) if score_m else 0.0
 
         items.append({
             'オーガニック順位': rank, '商品名': title[:120], '商品名文字数': len(title),
@@ -217,36 +271,48 @@ def get_market_real_data(portal, keyword, app_id, access_key):
     q = urllib.parse.quote(keyword)
     q_furusato = urllib.parse.quote(f"ふるさと納税 {keyword}")
 
-    # 1. 楽天ふるさと納税は公式APIを最優先
+    # 1. 楽天ふるさと納税は公式APIを最優先（公式APIはPR枠を含まないオーガニックデータ）
     if portal == "楽天ふるさと納税" and app_id:
         api_attempts = [
-            ("https://app.rakuten.co.jp/services/api/IchibaItem/Search/20220601", {"applicationId": app_id, "keyword": f"ふるさと納税 {keyword}", "hits": 5, "sort": "-reviewCount"}, {}),
-            ("https://openapi.rakuten.co.jp/ichibams/api/IchibaItem/Search/20220601", {"applicationId": app_id, "accessKey": access_key, "keyword": f"ふるさと納税 {keyword}", "hits": 5, "sort": "-reviewCount"}, {"Authorization": f"Bearer {access_key}"})
+            ("https://app.rakuten.co.jp/services/api/IchibaItem/Search/20220601", {"applicationId": app_id, "keyword": f"ふるさと納税 {keyword}", "hits": 10, "sort": "standard"}, {})
         ]
+        if access_key:
+            api_attempts.append(
+                ("https://openapi.rakuten.co.jp/ichibams/api/IchibaItem/Search/20220601", {"applicationId": app_id, "accessKey": access_key, "keyword": f"ふるさと納税 {keyword}", "hits": 10, "sort": "standard"}, {"Authorization": f"Bearer {access_key}"})
+            )
         for ep, params, headers in api_attempts:
             if items:
                 break
             try:
                 res = requests.get(ep, params=params, headers=headers, timeout=8)
                 if res.status_code == 200:
-                    for i, item_data in enumerate(res.json().get("Items", [])):
+                    data = res.json()
+                    rank = 1
+                    for item_data in data.get("Items", []):
                         item = item_data.get("Item", item_data)
-                        t, u = item.get("itemName", ""), item.get("itemUrl", "")
-                        if t and u:
-                            items.append({
-                                'オーガニック順位': i + 1, '商品名': t, '商品名文字数': len(t),
-                                'キーワード重複回数': t.count(keyword), '寄付金額': int(item.get("itemPrice", 0)),
-                                'レビュー数': int(item.get("reviewCount", 0)), 'レビュー評価': float(item.get("reviewAverage", 0.0)),
-                                '説明文文字数': len(item.get("itemCaption", t)), '商品URL': u
-                            })
+                        t = str(item.get("itemName", "")).strip()
+                        u = str(item.get("itemUrl", "")).strip()
+                        if not t or not u:
+                            continue
+                        if is_pr_or_ad_item(u, None, None, t):
+                            continue
+                        items.append({
+                            'オーガニック順位': rank, '商品名': t[:120], '商品名文字数': len(t),
+                            'キーワード重複回数': t.count(keyword), '寄付金額': safe_int(item.get("itemPrice"), 10000),
+                            'レビュー数': safe_int(item.get("reviewCount"), 0), 'レビュー評価': safe_float(item.get("reviewAverage"), 0.0),
+                            '説明文文字数': len(str(item.get("itemCaption", t))), '商品URL': u
+                        })
+                        rank += 1
+                        if rank > 5:
+                            break
                     if items:
-                        source_note = "楽天公式API（リアルタイム実データ）"
+                        source_note = "楽天公式API（PR除外・自然検索上位）"
             except Exception:
                 pass
 
     # (検索URL, ベースURL, リンク正規表現, browser描画有無, 待機するCSSセレクタ)
     portal_configs = {
-        "楽天ふるさと納税": (f"https://search.rakuten.co.jp/search/mall/{q_furusato}/?s=4", "https://search.rakuten.co.jp/", r'https://item\.rakuten\.co\.jp/[^/]+/[^/]+', 'false', None),
+        "楽天ふるさと納税": (f"https://search.rakuten.co.jp/search/mall/{q_furusato}/", "https://search.rakuten.co.jp/", r'https://item\.rakuten\.co\.jp/[^/]+/[^/]+', 'false', None),
         "ふるさとチョイス": (f"https://www.furusato-tax.jp/search?q={q}", "https://www.furusato-tax.jp/", r'/product/detail/\d+/\d+', 'true', 'a[href*="/product/detail/"]'),
         "さとふる": (f"https://www.satofull.jp/products/list.php?q={q}", "https://www.satofull.jp/", r'/products/detail\.php.*product_id=\d+', 'true', 'a[href*="product_id="]'),
         "ふるなび": (f"https://furunavi.jp/Product/Search?keyword={q}", "https://furunavi.jp/", r'product_detail\.aspx.*pid=\d+', 'true', 'a[href*="pid="]')
@@ -261,7 +327,7 @@ def get_market_real_data(portal, keyword, app_id, access_key):
                 parsed = parse_portal_html(safe_decode_response(res), keyword, base_url, link_pattern)
                 if len(parsed) >= 3:
                     items = parsed
-                    source_note = f"{portal} 検索ページ直接解析（高速取得）"
+                    source_note = f"{portal} 検索ページ直接解析（PR除外・高速取得）"
         except Exception:
             pass
 
@@ -284,7 +350,7 @@ def get_market_real_data(portal, keyword, app_id, access_key):
                     parsed = parse_portal_html(safe_decode_response(res), keyword, base_url, link_pattern)
                     if parsed:
                         items = parsed
-                        source_note = f"{portal} 検索結果ページ直接解析"
+                        source_note = f"{portal} 検索結果ページ直接解析（PR除外）"
                         break
             except Exception:
                 pass
@@ -358,7 +424,7 @@ if st.button("🚀 API実データ取得＆AI分析を開始する", type="prima
         st.error("🚨 Gemini APIキーが設定されていません。StreamlitのSecrets設定（GEMINI_API_KEY）を確認してください。")
         st.stop()
 
-    with st.spinner(f"1/2 {portal_name} の市場データとURL情報を同時解析中..."):
+    with st.spinner(f"1/2 {portal_name} の市場データ（PR枠除外）とURL情報を同時解析中..."):
         with ThreadPoolExecutor(max_workers=2) as executor:
             f_market = executor.submit(get_market_real_data, portal_name, search_keyword, RAKUTEN_APP_ID, RAKUTEN_ACCESS_KEY)
             f_target = executor.submit(scrape_target_page, target_url.strip())
@@ -391,14 +457,14 @@ if st.button("🚀 API実データ取得＆AI分析を開始する", type="prima
         img_sec = f"<img src='{improvement_img}' style='border-radius:12px; width:100%; max-width:400px; margin-bottom:15px;'> を表示し、サムネイル画像に入れるべき文字・バッジ・構図・配色を【POINT 1】〜【POINT 8】の形式で具体的に指導してください。"
 
     combined_prompt = f"""あなたは「ふるさと納税およびEコマース」の最高峰クリエイティブディレクター＆SEOアナリストです。
-ポータルサイト「{portal_name}」におけるキーワード「{search_keyword}」の市場動向を分析し、クライアントへそのまま提出できるプロ品質のHTMLレポートを出力してください。
+ポータルサイト「{portal_name}」におけるキーワード「{search_keyword}」の市場動向（PR広告枠を除外した純粋な自然検索の上位データ）を分析し、クライアントへそのまま提出できるプロ品質のHTMLレポートを出力してください。
 
 {img_inst}
 
-以下の「取得した競合データ（全{len(df)}件）」を必ずすべて表に含めて分析してください。
+以下の「取得した競合データ（全{len(df)}件・PR除外済み）」を必ずすべて表に含めて分析してください。
 {real_data_text}
 
-<h2>1. 実際の上位商品の特徴（全{len(df)}件比較）</h2>
+<h2>1. 実際の上位商品の特徴（PR枠除外・全{len(df)}件比較）</h2>
 （順位、商品名(上記データのURLを使ったリンク付き)、寄付額、レビュー件数、評価、強み・特徴のHTMLテーブル）※必ず全件記載
 <h2>2. 成功パターン（上位の共通点・キーワード戦略・レビュー獲得要因）</h2>
 （最低5つ以上の具体的な成功法則を、根拠となる数字やキーワードを交えて詳細に解説）
@@ -490,13 +556,17 @@ if "analysis_result" in st.session_state:
     st.divider()
     st.markdown(f"<div style='font-size:13px; color:#5a4b4e; margin-bottom:8px;'>📡 データ取得元: <b>{res_obj['data_source']}</b> ／ 使用AIモデル: <b>{res_obj['used_model']}</b></div>", unsafe_allow_html=True)
 
+    avg_price = safe_int(df['寄付金額'].mean(), 0) if not df.empty else 0
+    avg_len = safe_int(df['商品名文字数'].mean(), 0) if not df.empty else 0
+    avg_rev = safe_int(df['レビュー数'].mean(), 0) if not df.empty else 0
+
     m1, m2, m3 = st.columns(3)
     with m1:
-        st.markdown(f"<div class='metric-box'><div class='metric-label'>競合の平均寄付額</div><div class='metric-val'>¥{int(df['寄付金額'].mean()):,}</div></div>", unsafe_allow_html=True)
+        st.markdown(f"<div class='metric-box'><div class='metric-label'>競合の平均寄付額</div><div class='metric-val'>¥{avg_price:,}</div></div>", unsafe_allow_html=True)
     with m2:
-        st.markdown(f"<div class='metric-box'><div class='metric-label'>競合の平均文字数</div><div class='metric-val'>{int(df['商品名文字数'].mean())} 文字</div></div>", unsafe_allow_html=True)
+        st.markdown(f"<div class='metric-box'><div class='metric-label'>競合の平均文字数</div><div class='metric-val'>{avg_len} 文字</div></div>", unsafe_allow_html=True)
     with m3:
-        st.markdown(f"<div class='metric-box'><div class='metric-label'>競合の平均レビュー数</div><div class='metric-val'>{int(df['レビュー数'].mean()):,} 件</div></div>", unsafe_allow_html=True)
+        st.markdown(f"<div class='metric-box'><div class='metric-label'>競合の平均レビュー数</div><div class='metric-val'>{avg_rev:,} 件</div></div>", unsafe_allow_html=True)
 
     st.write("")
 
