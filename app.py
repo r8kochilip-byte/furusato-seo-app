@@ -77,7 +77,7 @@ st.markdown("""
 <div class="hero-card">
     <div class="hero-title">🔍 ふるさと納税SEO分析システム</div>
     <div class="hero-subtitle">
-        主要ポータルサイトの上位返礼品データ（PR広告枠を除外した純粋な検索順位）をもとに、AIが市場のトレンドと勝ちパターンを分析します。<br>
+        主要ポータルサイトの上位返礼品データをもとに、AIが市場のトレンドと勝ちパターンを分析します。<br>
         そのまま使える商品名タイトル案やサムネイル画像の改善指示書など、寄附獲得に向けた具体的な修正案を自動作成します。<br>
         改善したい返礼品のURLや画像を登録すれば、現状を踏まえたより精度の高い個別診断も可能です。
     </div>
@@ -110,7 +110,6 @@ def safe_decode_response(res):
 def is_pr_or_ad_item(raw_href, a_tag, parent_card, title):
     """PR枠・広告枠（楽天RPPや各ポータルのスポンサー枠）を判定して除外する"""
     href_lower = (raw_href or "").lower()
-    # 1. 広告・リダイレクト系URLの除外
     ad_url_patterns = [
         "rd.rakuten.co.jp", "r.rakuten.co.jp", "ias.rakuten.co.jp",
         "rpp", "ad_type=", "sponsored", "promotion", "is_pr=", "pr_flg="
@@ -118,20 +117,16 @@ def is_pr_or_ad_item(raw_href, a_tag, parent_card, title):
     if any(p in href_lower for p in ad_url_patterns):
         return True
 
-    # 2. タイトル内のPR表記チェック
     if re.search(r'(^|[\s\[\【\(（])(PR|広告|スポンサー)([\s\]\】\)）]|$)', title, re.IGNORECASE):
         return True
 
-    # 3. 親カード内のHTMLクラス名・属性・バッジテキストでPR枠を判定
     if parent_card:
-        # クラス名やdata属性に広告系ワードが含まれるか
         card_classes = " ".join(parent_card.get("class", [])).lower()
         if any(k in card_classes for k in ["rpp", "sponsor", "pr-item", "ad-item", "promotion", "cpc"]):
             return True
         if parent_card.get("data-rpp") or parent_card.get("data-ad") or parent_card.get("data-pr"):
             return True
 
-        # カード内のバッジ要素（span, div, p等）に「PR」「広告」「スポンサー」があるか
         for badge in parent_card.find_all(['span', 'div', 'p', 'em', 'i', 'label']):
             b_text = badge.get_text(strip=True)
             if b_text in ["PR", "【PR】", "[PR]", "広告", "スポンサー", "プロモーション", "PR枠"]:
@@ -207,7 +202,6 @@ def extract_title_from_element(a_tag, parent_card):
 def parse_portal_html(html_text, keyword, base_url, link_pattern):
     soup = BeautifulSoup(html_text, 'html.parser')
 
-    # ヘッダー・フッター・ナビ・サイドバー（おすすめ枠・総合ランキング等）を事前に除外
     for noise in soup.find_all(['header', 'footer', 'nav', 'aside']):
         noise.decompose()
 
@@ -237,11 +231,9 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern):
         if len(title) < 6:
             continue
 
-        # PR枠・広告枠を除外
         if is_pr_or_ad_item(raw_href, a, parent, title):
             continue
 
-        # キーワードが1つも含まれない無関係な商品をスキップ
         if kw_tokens and not any(tok in title for tok in kw_tokens):
             continue
 
@@ -271,7 +263,6 @@ def get_market_real_data(portal, keyword, app_id, access_key):
     q = urllib.parse.quote(keyword)
     q_furusato = urllib.parse.quote(f"ふるさと納税 {keyword}")
 
-    # 1. 楽天ふるさと納税は公式APIを最優先（公式APIはPR枠を含まないオーガニックデータ）
     if portal == "楽天ふるさと納税" and app_id:
         api_attempts = [
             ("https://app.rakuten.co.jp/services/api/IchibaItem/Search/20220601", {"applicationId": app_id, "keyword": f"ふるさと納税 {keyword}", "hits": 10, "sort": "standard"}, {})
@@ -310,7 +301,6 @@ def get_market_real_data(portal, keyword, app_id, access_key):
             except Exception:
                 pass
 
-    # (検索URL, ベースURL, リンク正規表現, browser描画有無, 待機するCSSセレクタ)
     portal_configs = {
         "楽天ふるさと納税": (f"https://search.rakuten.co.jp/search/mall/{q_furusato}/", "https://search.rakuten.co.jp/", r'https://item\.rakuten\.co\.jp/[^/]+/[^/]+', 'false', None),
         "ふるさとチョイス": (f"https://www.furusato-tax.jp/search?q={q}", "https://www.furusato-tax.jp/", r'/product/detail/\d+/\d+', 'true', 'a[href*="/product/detail/"]'),
@@ -319,7 +309,6 @@ def get_market_real_data(portal, keyword, app_id, access_key):
     }
     search_url, base_url, link_pattern, use_browser, wait_selector = portal_configs.get(portal, portal_configs["楽天ふるさと納税"])
 
-    # 2. まず通常のブラウザ風アクセスで高速取得を試行（クレジット消費ゼロ）
     if len(items) < 3:
         try:
             res = requests.get(search_url, headers=BROWSER_HEADERS, timeout=10)
@@ -331,7 +320,6 @@ def get_market_real_data(portal, keyword, app_id, access_key):
         except Exception:
             pass
 
-    # 3. 取れなかった場合のみ ScrapingAnt（標準プロキシ＋ブラウザ描画）で取得
     if len(items) < 3:
         attempts = [wait_selector, None] if (wait_selector and use_browser == 'true') else [None]
         for selector in attempts:
@@ -424,7 +412,7 @@ if st.button("🚀 API実データ取得＆AI分析を開始する", type="prima
         st.error("🚨 Gemini APIキーが設定されていません。StreamlitのSecrets設定（GEMINI_API_KEY）を確認してください。")
         st.stop()
 
-    with st.spinner(f"1/2 {portal_name} の市場データ（PR枠除外）とURL情報を同時解析中..."):
+    with st.spinner(f"1/2 {portal_name} の市場データとURL情報を同時解析中..."):
         with ThreadPoolExecutor(max_workers=2) as executor:
             f_market = executor.submit(get_market_real_data, portal_name, search_keyword, RAKUTEN_APP_ID, RAKUTEN_ACCESS_KEY)
             f_target = executor.submit(scrape_target_page, target_url.strip())
