@@ -28,8 +28,11 @@ BROWSER_HEADERS = {
 st.markdown("""
 <style>
     @import url('https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap');
-    html, body, [class*="st-"], .stApp, .hero-title, .hero-subtitle, label, button, input, div, p, span {
+    html, body, [class*="st-"], .stApp, .hero-title, .hero-subtitle, label, button, input, div, p, span:not([data-testid="stIconMaterial"]):not(.material-symbols-rounded) {
         font-family: 'Zen Kaku Gothic New', sans-serif !important;
+    }
+    [data-testid="stIconMaterial"], .material-symbols-rounded {
+        font-family: "Material Symbols Rounded" !important;
     }
     .stApp {
         background-color: #fcece9;
