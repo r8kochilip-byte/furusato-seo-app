@@ -174,6 +174,20 @@ def get_improvement_image_url(keyword):
         return "https://images.unsplash.com/photo-1610832958506-aa56368176cf?auto=format&fit=crop&w=600&q=80"
     return "https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=600&q=80"
 
+def find_product_card(a_tag):
+    """商品リンクから、価格（円）を含む最小の商品カード要素を特定する"""
+    curr = a_tag
+    for _ in range(5):
+        parent = curr.find_parent(['li', 'article', 'div'])
+        if not parent:
+            break
+        txt = parent.get_text(" ", strip=True)
+        # 価格が含まれていて、かつページ全体（長すぎる要素）ではないものをカードとみなす
+        if re.search(r'[0-9,]+\s*円', txt) and len(txt) < 1200:
+            return parent
+        curr = parent
+    return a_tag.find_parent(['li', 'article', 'div'])
+
 def extract_title_from_element(a_tag, parent_card):
     title = re.sub(r'\s+', ' ', a_tag.get_text(" ", strip=True))
     if len(title) >= 8:
@@ -202,15 +216,49 @@ def extract_title_from_element(a_tag, parent_card):
                 return alt_text
     return title
 
+def extract_metrics_from_card(card_text):
+    """商品カードテキストから寄付額・レビュー件数・評価を精度高く抽出する"""
+    # 寄付金額（例: 10,000円）
+    price_m = re.search(r'([0-9,]+)\s*円', card_text)
+    price = safe_int(price_m.group(1), 10000) if price_m else 10000
+
+    # 評価（日本語や★に隣接していても拾えるように前後チェックを使用）
+    rev_score = 0.0
+    score_m = re.search(r'(?:★|評価|レビュー)?\s*(?<![0-9.])([1-5]\.[0-9]{1,2})(?![0-9.])', card_text)
+    if score_m:
+        val = safe_float(score_m.group(1), 0.0)
+        if 1.0 <= val <= 5.0:
+            rev_score = val
+
+    # レビュー件数（例: 120件 / (120) / 感想 120 / レビュー 120）
+    rev_count = 0
+    rev_patterns = [
+        r'(?:レビュー|感想|口コミ|評価)[^\d]{0,6}([0-9,]+)\s*件?',
+        r'([0-9,]+)\s*件',
+        r'[1-5]\.[0-9]{1,2}\s*[\(（]\s*([0-9,]+)\s*[\)）]',
+        r'[\(（]\s*([0-9,]+)\s*[\)）]'
+    ]
+    for pat in rev_patterns:
+        m = re.search(pat, card_text)
+        if m:
+            c = safe_int(m.group(1), 0)
+            if 0 < c < 1000000:
+                rev_count = c
+                break
+
+    return price, rev_count, rev_score
+
 def parse_portal_html(html_text, keyword, base_url, link_pattern):
     soup = BeautifulSoup(html_text, 'html.parser')
 
+    # ヘッダー・フッター・ナビ・サイドバー（おすすめ枠・総合ランキング等）を事前に除外
     for noise in soup.find_all(['header', 'footer', 'nav', 'aside']):
         noise.decompose()
 
     kw_tokens = [w for w in re.split(r'[\s ]+', keyword.strip()) if w]
+    strict_items, relaxed_items = [], []
+    seen_urls = set()
 
-    items, seen_urls, rank = [], set(), 1
     for a in soup.find_all('a', href=re.compile(link_pattern, re.IGNORECASE)):
         raw_href = a.get('href', '')
         full_href = urllib.parse.urljoin(base_url, raw_href)
@@ -226,10 +274,7 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern):
         if href in seen_urls:
             continue
 
-        parent = a.find_parent(['li', 'article', 'div'])
-        if parent and parent.parent:
-            parent = parent.parent
-
+        parent = find_product_card(a)
         title = extract_title_from_element(a, parent)
         if len(title) < 6:
             continue
@@ -237,28 +282,38 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern):
         if is_pr_or_ad_item(raw_href, a, parent, title):
             continue
 
-        if kw_tokens and not any(tok in title for tok in kw_tokens):
-            continue
+        card_text = parent.get_text(" ", strip=True) if parent else title
+        price, rev_count, rev_score = extract_metrics_from_card(card_text)
 
         seen_urls.add(href)
-        card_text = parent.get_text(" ", strip=True) if parent else title
-        price_m = re.search(r'([0-9,]+)\s*円', card_text)
-        price = safe_int(price_m.group(1), 10000) if price_m else 10000
-        rev_m = re.search(r'[\(（]?\s*([0-9,]+)\s*件\s*[\)）]?', card_text)
-        rev_count = safe_int(rev_m.group(1), 0) if rev_m else 0
-        score_m = re.search(r'\b([3-5]\.\d{1,2})\b', card_text)
-        rev_score = safe_float(score_m.group(1), 0.0) if score_m else 0.0
-
-        items.append({
-            'オーガニック順位': rank, '商品名': title[:120], '商品名文字数': len(title),
+        item_dict = {
+            'オーガニック順位': 0, '商品名': title[:120], '商品名文字数': len(title),
             'キーワード重複回数': title.count(keyword), '寄付金額': price,
             'レビュー数': rev_count, 'レビュー評価': rev_score,
             '説明文文字数': len(title), '商品URL': href
-        })
-        rank += 1
-        if rank > 5:
+        }
+
+        # キーワード一致するものを優先リストへ、それ以外も（価格がある商品カードなら）補完候補へ
+        if not kw_tokens or any(tok in title for tok in kw_tokens):
+            strict_items.append(item_dict)
+        elif re.search(r'[0-9,]+\s*円', card_text):
+            relaxed_items.append(item_dict)
+
+        if len(strict_items) >= 5:
             break
-    return items
+
+    # キーワード一致が3件未満の場合（例：「米」で「コシヒカリ」が上位に来る等）は補完候補から追加
+    final_items = strict_items[:]
+    if len(final_items) < 5:
+        for r_item in relaxed_items:
+            if len(final_items) >= 5:
+                break
+            final_items.append(r_item)
+
+    for idx, it in enumerate(final_items, 1):
+        it['オーガニック順位'] = idx
+
+    return final_items
 
 @st.cache_data(ttl=600, show_spinner=False)
 def get_market_real_data(portal, keyword, app_id, access_key):
@@ -300,7 +355,7 @@ def get_market_real_data(portal, keyword, app_id, access_key):
                         if rank > 5:
                             break
                     if items:
-                        source_note = "楽天公式API（PR除外・自然検索上位）"
+                        source_note = "楽天公式API（自然検索上位）"
             except Exception:
                 pass
 
@@ -319,7 +374,7 @@ def get_market_real_data(portal, keyword, app_id, access_key):
                 parsed = parse_portal_html(safe_decode_response(res), keyword, base_url, link_pattern)
                 if len(parsed) >= 3:
                     items = parsed
-                    source_note = f"{portal} 検索ページ直接解析（PR除外・高速取得）"
+                    source_note = f"{portal} 検索ページ直接解析（高速取得）"
         except Exception:
             pass
 
@@ -341,7 +396,7 @@ def get_market_real_data(portal, keyword, app_id, access_key):
                     parsed = parse_portal_html(safe_decode_response(res), keyword, base_url, link_pattern)
                     if parsed:
                         items = parsed
-                        source_note = f"{portal} 検索結果ページ直接解析（PR除外）"
+                        source_note = f"{portal} 検索結果ページ直接解析"
                         break
             except Exception:
                 pass
@@ -383,7 +438,7 @@ def clean_ai_html(raw_text):
 
 # --- 入力エリア ---
 portal_name = st.selectbox("1. 対象ポータルサイトを選択", ["楽天ふるさと納税", "ふるさとチョイス", "さとふる", "ふるなび"])
-search_keyword = st.text_input("2. 分析したいキーワードを入力", value="地鶏", placeholder="例：ハンバーグ、シャインマスカット、うなぎ")
+search_keyword = st.text_input("2. 分析したいキーワードを入力", value="米", placeholder="例：米、ハンバーグ、シャインマスカット、うなぎ")
 target_url = st.text_input("3. 改善したい特定の返礼品URLを入力（任意）", value="", placeholder="https://...")
 uploaded_files = st.file_uploader("4. 診断したい返礼品画像をアップロード（任意・最大10枚まで）", type=["jpg", "jpeg", "png"], accept_multiple_files=True)
 analysis_mode = st.radio(
@@ -452,10 +507,10 @@ if st.button("🚀 API実データ取得＆AI分析を開始する", type="prima
 
 {img_inst}
 
-以下の「取得した競合データ（全{len(df)}件・PR除外済み）」を必ずすべて表に含めて分析してください。
+以下の「取得した競合データ（全{len(df)}件）」を必ずすべて表に含めて分析してください。
 {real_data_text}
 
-<h2>1. 実際の上位商品の特徴（PR枠除外・全{len(df)}件比較）</h2>
+<h2>1. 実際の上位商品の特徴（全{len(df)}件比較）</h2>
 （順位、商品名(上記データのURLを使ったリンク付き)、寄付額、レビュー件数、評価、強み・特徴のHTMLテーブル）※必ず全件記載
 <h2>2. 成功パターン（上位の共通点・キーワード戦略・レビュー獲得要因）</h2>
 （最低5つ以上の具体的な成功法則を、根拠となる数字やキーワードを交えて詳細に解説）
