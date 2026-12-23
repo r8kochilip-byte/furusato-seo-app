@@ -216,7 +216,7 @@ def extract_title_from_element(a_tag, parent_card):
     return title
 
 def extract_metrics_from_card(card_text):
-    """商品カードテキストから寄付額・レビュー件数・評価を精度高く抽出する"""
+    """商品カードテキストから寄付額・レビュー/コメント件数・評価を精度高く抽出する"""
     price_m = re.search(r'([0-9,]+)\s*円', card_text)
     price = safe_int(price_m.group(1), 10000) if price_m else 10000
 
@@ -227,9 +227,10 @@ def extract_metrics_from_card(card_text):
         if 1.0 <= val <= 5.0:
             rev_score = val
 
+    # レビュー件数・コメント数・感想数（ふるさとチョイスの「感想」「コメント」表記にも対応）
     rev_count = 0
     rev_patterns = [
-        r'(?:レビュー|感想|口コミ|評価)[^\d]{0,6}([0-9,]+)\s*件?',
+        r'(?:コメント|感想|レビュー|口コミ|評価)[^\d]{0,8}([0-9,]+)\s*件?',
         r'([0-9,]+)\s*件',
         r'[1-5]\.[0-9]{1,2}\s*[\(（]\s*([0-9,]+)\s*[\)）]',
         r'[\(（]\s*([0-9,]+)\s*[\)）]'
@@ -244,7 +245,7 @@ def extract_metrics_from_card(card_text):
 
     return price, rev_count, rev_score
 
-def parse_portal_html(html_text, keyword, base_url, link_pattern):
+def parse_portal_html(html_text, keyword, base_url, link_pattern, sort_by_comments=False):
     soup = BeautifulSoup(html_text, 'html.parser')
 
     for noise in soup.find_all(['header', 'footer', 'nav', 'aside']):
@@ -253,6 +254,9 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern):
     kw_tokens = [w for w in re.split(r'[\s ]+', keyword.strip()) if w]
     strict_items, relaxed_items = [], []
     seen_urls = set()
+
+    # コメント数でランキング化する場合は多めに収集してからソートする
+    collect_limit = 20 if sort_by_comments else 5
 
     for a in soup.find_all('a', href=re.compile(link_pattern, re.IGNORECASE)):
         raw_href = a.get('href', '')
@@ -293,15 +297,20 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern):
         elif re.search(r'[0-9,]+\s*円', card_text):
             relaxed_items.append(item_dict)
 
-        if len(strict_items) >= 5:
+        if len(strict_items) >= collect_limit:
             break
 
     final_items = strict_items[:]
-    if len(final_items) < 5:
+    if len(final_items) < collect_limit:
         for r_item in relaxed_items:
-            if len(final_items) >= 5:
+            if len(final_items) >= collect_limit:
                 break
             final_items.append(r_item)
+
+    # ふるさとチョイス等：コメント数（レビュー数）が多い順にソートして上位5件をランキング化
+    if sort_by_comments:
+        final_items.sort(key=lambda x: x['レビュー数'], reverse=True)
+        final_items = final_items[:5]
 
     for idx, it in enumerate(final_items, 1):
         it['オーガニック順位'] = idx
@@ -314,6 +323,7 @@ def get_market_real_data(portal, keyword, app_id, access_key):
     debug_logs = []
     q = urllib.parse.quote(keyword)
     q_furusato = urllib.parse.quote(f"ふるさと納税 {keyword}")
+    is_choice = (portal == "ふるさとチョイス")
 
     # 1. 楽天公式API
     if portal == "楽天ふるさと納税" and app_id:
@@ -372,10 +382,10 @@ def get_market_real_data(portal, keyword, app_id, access_key):
             res = requests.get(search_url, headers=BROWSER_HEADERS, timeout=10)
             if res.status_code == 200:
                 html_txt = safe_decode_response(res)
-                parsed = parse_portal_html(html_txt, keyword, base_url, link_pattern)
+                parsed = parse_portal_html(html_txt, keyword, base_url, link_pattern, sort_by_comments=is_choice)
                 if len(parsed) >= 3:
                     items = parsed
-                    source_note = f"{portal} 検索ページ直接解析（高速取得）"
+                    source_note = f"{portal} 検索ページ直接解析（コメント数順・高速取得）" if is_choice else f"{portal} 検索ページ直接解析（高速取得）"
                 else:
                     debug_logs.append(f"直接アクセス: HTTP 200 / HTMLサイズ={len(html_txt):,}文字 / 抽出商品数={len(parsed)}件")
             else:
@@ -400,10 +410,10 @@ def get_market_real_data(portal, keyword, app_id, access_key):
                 res = requests.get("https://api.scrapingant.com/v2/general", params=params, timeout=35)
                 if res.status_code == 200:
                     html_txt = safe_decode_response(res)
-                    parsed = parse_portal_html(html_txt, keyword, base_url, link_pattern)
+                    parsed = parse_portal_html(html_txt, keyword, base_url, link_pattern, sort_by_comments=is_choice)
                     if parsed:
                         items = parsed
-                        source_note = f"{portal} 検索結果ページ直接解析"
+                        source_note = f"{portal} 検索結果ページ直接解析（コメント数順）" if is_choice else f"{portal} 検索結果ページ直接解析"
                         break
                     else:
                         debug_logs.append(f"ScrapingAnt({idx}回目): HTTP 200 / HTMLサイズ={len(html_txt):,}文字 / 抽出商品数=0件")
@@ -500,8 +510,9 @@ if st.button("🚀 API実データ取得＆AI分析を開始する", type="prima
 
         improvement_img = get_improvement_image_url(search_keyword)
         df = pd.DataFrame(items)
+        metric_name = "コメント数" if portal_name == "ふるさとチョイス" else "レビュー数"
         real_data_text = f"【データ取得元: {data_source}】\n" + "\n".join([
-            f"順位:{r['オーガニック順位']}位, 商品名:{r['商品名']}, 文字数:{r['商品名文字数']}文字, 価格:{r['寄付金額']}円, レビュー:{r['レビュー数']}件, 評価:{r['レビュー評価']}, URL:{r['商品URL']}"
+            f"順位:{r['オーガニック順位']}位, 商品名:{r['商品名']}, 文字数:{r['商品名文字数']}文字, 価格:{r['寄付金額']}円, {metric_name}:{r['レビュー数']}件, 評価:{r['レビュー評価']}, URL:{r['商品URL']}"
             for _, r in df.iterrows()
         ])
 
@@ -514,8 +525,9 @@ if st.button("🚀 API実データ取得＆AI分析を開始する", type="prima
         img_inst = "画像はアップロードされていません。一般的な特産品に最適なビジュアル修正案を作成してください。"
         img_sec = f"<img src='{improvement_img}' style='border-radius:12px; width:100%; max-width:400px; margin-bottom:15px;'> を表示し、サムネイル画像に入れるべき文字・バッジ・構図・配色を【POINT 1】〜【POINT 8】の形式で具体的に指導してください。"
 
+    rank_note = "（コメント数が多い順にランキング化）" if portal_name == "ふるさとチョイス" else ""
     combined_prompt = f"""あなたは「ふるさと納税およびEコマース」の最高峰クリエイティブディレクター＆SEOアナリストです。
-ポータルサイト「{portal_name}」におけるキーワード「{search_keyword}」の市場動向（PR広告枠を除外した純粋な自然検索の上位データ）を分析し、クライアントへそのまま提出できるプロ品質のHTMLレポートを出力してください。
+ポータルサイト「{portal_name}」におけるキーワード「{search_keyword}」の市場動向（PR広告枠を除外した純粋な自然検索の上位データ{rank_note}）を分析し、クライアントへそのまま提出できるプロ品質のHTMLレポートを出力してください。
 
 {img_inst}
 
@@ -523,15 +535,15 @@ if st.button("🚀 API実データ取得＆AI分析を開始する", type="prima
 {real_data_text}
 
 <h2>1. 実際の上位商品の特徴（全{len(df)}件比較）</h2>
-（順位、商品名(上記データのURLを使ったリンク付き)、寄付額、レビュー件数、評価、強み・特徴のHTMLテーブル）※必ず全件記載
-<h2>2. 成功パターン（上位の共通点・キーワード戦略・レビュー獲得要因）</h2>
+（順位、商品名(上記データのURLを使ったリンク付き)、寄付額、{metric_name}、評価、強み・特徴のHTMLテーブル）※必ず全件記載
+<h2>2. 成功パターン（上位の共通点・キーワード戦略・{metric_name}獲得要因）</h2>
 （最低5つ以上の具体的な成功法則を、根拠となる数字やキーワードを交えて詳細に解説）
 <h2>3. NG施策（クリック率・CVRを下げる避けるべきこと）</h2>
 （最低5つ以上のやりがちな失敗例と、それがなぜ寄附者に選ばれないのかを具体的に指摘）
 <h2>4. 【重要】画像ビジュアル詳細診断＆改善クリエイティブ指示書</h2>
 （{img_sec}）
 <h2>5. アクションプラン（明日からやるべき具体改善策・優先度順）</h2>
-（【最優先・即日対応】【中期・ページ改善】【長期・レビュー対策】の3段階に分けて合計6つ以上の具体的な行動計画を提示）
+（【最優先・即日対応】【中期・ページ改善】【長期・{metric_name}対策】の3段階に分けて合計6つ以上の具体的な行動計画を提示）
 <h2>6. 【コピペ用】改善後の推奨商品名タイトル案（5パターン）</h2>
 （①SEO網羅型 ②クリック率・お得感重視 ③ギフト・品質訴求 ④小分け・利便性訴求 ⑤発送時期・訳あり訴求 の5パターンをそのまま使える文字数で提案）
 <h2>7. 【指定返礼品の特別診断】</h2>（※対象URL情報がある場合のみ、現在のタイトルと説明文の課題点とBefore/After改善案を詳細に記載。URLがない場合は「対象URLの指定なし」と1行のみ記載）
@@ -610,6 +622,7 @@ if "analysis_result" in st.session_state:
     df = res_obj["df"]
     report_text = res_obj["report_text"]
     kw = res_obj["keyword"]
+    rev_label = "競合の平均コメント数" if res_obj["portal"] == "ふるさとチョイス" else "競合の平均レビュー数"
 
     st.divider()
     st.markdown(f"<div style='font-size:13px; color:#5a4b4e; margin-bottom:8px;'>📡 データ取得元: <b>{res_obj['data_source']}</b> ／ 使用AIモデル: <b>{res_obj['used_model']}</b></div>", unsafe_allow_html=True)
@@ -624,7 +637,7 @@ if "analysis_result" in st.session_state:
     with m2:
         st.markdown(f"<div class='metric-box'><div class='metric-label'>競合の平均文字数</div><div class='metric-val'>{avg_len} 文字</div></div>", unsafe_allow_html=True)
     with m3:
-        st.markdown(f"<div class='metric-box'><div class='metric-label'>競合の平均レビュー数</div><div class='metric-val'>{avg_rev:,} 件</div></div>", unsafe_allow_html=True)
+        st.markdown(f"<div class='metric-box'><div class='metric-label'>{rev_label}</div><div class='metric-val'>{avg_rev:,} 件</div></div>", unsafe_allow_html=True)
 
     st.write("")
 
@@ -664,5 +677,6 @@ if "analysis_result" in st.session_state:
     with tab1:
         st.markdown(f'<div class="report-card">{report_text}</div>', unsafe_allow_html=True)
     with tab2:
-        st.dataframe(df, use_container_width=True)
+        display_df = df.rename(columns={'レビュー数': 'コメント数'}) if res_obj["portal"] == "ふるさとチョイス" else df
+        st.dataframe(display_df, use_container_width=True)
 # === コード終了 ===
