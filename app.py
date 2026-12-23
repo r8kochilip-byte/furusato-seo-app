@@ -182,7 +182,6 @@ def find_product_card(a_tag):
         if not parent:
             break
         txt = parent.get_text(" ", strip=True)
-        # 価格が含まれていて、かつページ全体（長すぎる要素）ではないものをカードとみなす
         if re.search(r'[0-9,]+\s*円', txt) and len(txt) < 1200:
             return parent
         curr = parent
@@ -218,11 +217,9 @@ def extract_title_from_element(a_tag, parent_card):
 
 def extract_metrics_from_card(card_text):
     """商品カードテキストから寄付額・レビュー件数・評価を精度高く抽出する"""
-    # 寄付金額（例: 10,000円）
     price_m = re.search(r'([0-9,]+)\s*円', card_text)
     price = safe_int(price_m.group(1), 10000) if price_m else 10000
 
-    # 評価（日本語や★に隣接していても拾えるように前後チェックを使用）
     rev_score = 0.0
     score_m = re.search(r'(?:★|評価|レビュー)?\s*(?<![0-9.])([1-5]\.[0-9]{1,2})(?![0-9.])', card_text)
     if score_m:
@@ -230,7 +227,6 @@ def extract_metrics_from_card(card_text):
         if 1.0 <= val <= 5.0:
             rev_score = val
 
-    # レビュー件数（例: 120件 / (120) / 感想 120 / レビュー 120）
     rev_count = 0
     rev_patterns = [
         r'(?:レビュー|感想|口コミ|評価)[^\d]{0,6}([0-9,]+)\s*件?',
@@ -251,7 +247,6 @@ def extract_metrics_from_card(card_text):
 def parse_portal_html(html_text, keyword, base_url, link_pattern):
     soup = BeautifulSoup(html_text, 'html.parser')
 
-    # ヘッダー・フッター・ナビ・サイドバー（おすすめ枠・総合ランキング等）を事前に除外
     for noise in soup.find_all(['header', 'footer', 'nav', 'aside']):
         noise.decompose()
 
@@ -293,7 +288,6 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern):
             '説明文文字数': len(title), '商品URL': href
         }
 
-        # キーワード一致するものを優先リストへ、それ以外も（価格がある商品カードなら）補完候補へ
         if not kw_tokens or any(tok in title for tok in kw_tokens):
             strict_items.append(item_dict)
         elif re.search(r'[0-9,]+\s*円', card_text):
@@ -302,7 +296,6 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern):
         if len(strict_items) >= 5:
             break
 
-    # キーワード一致が3件未満の場合（例：「米」で「コシヒカリ」が上位に来る等）は補完候補から追加
     final_items = strict_items[:]
     if len(final_items) < 5:
         for r_item in relaxed_items:
@@ -315,12 +308,14 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern):
 
     return final_items
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=300, show_spinner=False)
 def get_market_real_data(portal, keyword, app_id, access_key):
-    items, source_note = [], "Web検索データ補完"
+    items, source_note = [], ""
+    debug_logs = []
     q = urllib.parse.quote(keyword)
     q_furusato = urllib.parse.quote(f"ふるさと納税 {keyword}")
 
+    # 1. 楽天公式API
     if portal == "楽天ふるさと納税" and app_id:
         api_attempts = [
             ("https://app.rakuten.co.jp/services/api/IchibaItem/Search/20220601", {"applicationId": app_id, "keyword": f"ふるさと納税 {keyword}", "hits": 10, "sort": "standard"}, {})
@@ -356,8 +351,12 @@ def get_market_real_data(portal, keyword, app_id, access_key):
                             break
                     if items:
                         source_note = "楽天公式API（自然検索上位）"
-            except Exception:
-                pass
+                    else:
+                        debug_logs.append(f"楽天API: HTTP 200 だが該当商品0件")
+                else:
+                    debug_logs.append(f"楽天API: HTTP {res.status_code} ({res.text[:100]})")
+            except Exception as e:
+                debug_logs.append(f"楽天API 例外: {str(e)[:120]}")
 
     portal_configs = {
         "楽天ふるさと納税": (f"https://search.rakuten.co.jp/search/mall/{q_furusato}/", "https://search.rakuten.co.jp/", r'https://item\.rakuten\.co\.jp/[^/]+/[^/]+', 'false', None),
@@ -367,20 +366,27 @@ def get_market_real_data(portal, keyword, app_id, access_key):
     }
     search_url, base_url, link_pattern, use_browser, wait_selector = portal_configs.get(portal, portal_configs["楽天ふるさと納税"])
 
+    # 2. 直接アクセス
     if len(items) < 3:
         try:
             res = requests.get(search_url, headers=BROWSER_HEADERS, timeout=10)
             if res.status_code == 200:
-                parsed = parse_portal_html(safe_decode_response(res), keyword, base_url, link_pattern)
+                html_txt = safe_decode_response(res)
+                parsed = parse_portal_html(html_txt, keyword, base_url, link_pattern)
                 if len(parsed) >= 3:
                     items = parsed
                     source_note = f"{portal} 検索ページ直接解析（高速取得）"
-        except Exception:
-            pass
+                else:
+                    debug_logs.append(f"直接アクセス: HTTP 200 / HTMLサイズ={len(html_txt):,}文字 / 抽出商品数={len(parsed)}件")
+            else:
+                debug_logs.append(f"直接アクセス: HTTP {res.status_code}（アクセス制限の可能性）")
+        except Exception as e:
+            debug_logs.append(f"直接アクセス 例外: {str(e)[:120]}")
 
+    # 3. ScrapingAnt
     if len(items) < 3:
         attempts = [wait_selector, None] if (wait_selector and use_browser == 'true') else [None]
-        for selector in attempts:
+        for idx, selector in enumerate(attempts, 1):
             try:
                 params = {
                     'x-api-key': SCRAPINGANT_API_KEY,
@@ -393,15 +399,20 @@ def get_market_real_data(portal, keyword, app_id, access_key):
 
                 res = requests.get("https://api.scrapingant.com/v2/general", params=params, timeout=35)
                 if res.status_code == 200:
-                    parsed = parse_portal_html(safe_decode_response(res), keyword, base_url, link_pattern)
+                    html_txt = safe_decode_response(res)
+                    parsed = parse_portal_html(html_txt, keyword, base_url, link_pattern)
                     if parsed:
                         items = parsed
                         source_note = f"{portal} 検索結果ページ直接解析"
                         break
-            except Exception:
-                pass
+                    else:
+                        debug_logs.append(f"ScrapingAnt({idx}回目): HTTP 200 / HTMLサイズ={len(html_txt):,}文字 / 抽出商品数=0件")
+                else:
+                    debug_logs.append(f"ScrapingAnt({idx}回目): HTTP {res.status_code} ({res.text[:120]})")
+            except Exception as e:
+                debug_logs.append(f"ScrapingAnt({idx}回目) 例外: {str(e)[:120]}")
 
-    return items, source_note, search_url
+    return items, source_note, search_url, debug_logs
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def get_candidate_models(api_key, deep_mode=False):
@@ -474,19 +485,20 @@ if st.button("🚀 API実データ取得＆AI分析を開始する", type="prima
         with ThreadPoolExecutor(max_workers=2) as executor:
             f_market = executor.submit(get_market_real_data, portal_name, search_keyword, RAKUTEN_APP_ID, RAKUTEN_ACCESS_KEY)
             f_target = executor.submit(scrape_target_page, target_url.strip())
-            items, data_source, fallback_search_url = f_market.result()
+            items, data_source, fallback_search_url, debug_logs = f_market.result()
             target_data = f_target.result()
 
-        improvement_img = get_improvement_image_url(search_keyword)
-
+        # ダミーデータは生成せず、取得失敗の原因を表示して停止する
         if not items:
-            items = [
-                {'オーガニック順位': 1, '商品名': f"【{portal_name}】{search_keyword} 人気大容量セット", '商品名文字数': 22, 'キーワード重複回数': 1, '寄付金額': 10000, 'レビュー数': 350, 'レビュー評価': 4.6, '説明文文字数': 50, '商品URL': fallback_search_url},
-                {'オーガニック順位': 2, '商品名': f"【{portal_name}】{search_keyword} 訳あり・小分けパック", '商品名文字数': 23, 'キーワード重複回数': 1, '寄付金額': 12000, 'レビュー数': 210, 'レビュー評価': 4.5, '説明文文字数': 50, '商品URL': fallback_search_url},
-                {'オーガニック順位': 3, '商品名': f"【{portal_name}】{search_keyword} 贈答用・プレミアム", '商品名文字数': 21, 'キーワード重複回数': 1, '寄付金額': 15000, 'レビュー数': 120, 'レビュー評価': 4.7, '説明文文字数': 50, '商品URL': fallback_search_url}
-            ]
-            data_source = f"{portal_name} 検索結果リンク補完（3商品）"
+            st.error(f"🚨 {portal_name} から「{search_keyword}」の実データを取得できませんでした（ダミーデータによる誤分析を防ぐため処理を停止しました）。")
+            with st.expander("🔍 取得失敗の原因（診断ログ）を見る", expanded=True):
+                st.write(f"**対象URL:** {fallback_search_url}")
+                for log in debug_logs:
+                    st.code(log, language="text")
+                st.caption("※ HTTP 403 / 429 が出ている場合はScrapingAntのクレジット切れまたはサイト側のブロック、HTTP 200で抽出商品数0件の場合はHTML構造の変更が原因です。")
+            st.stop()
 
+        improvement_img = get_improvement_image_url(search_keyword)
         df = pd.DataFrame(items)
         real_data_text = f"【データ取得元: {data_source}】\n" + "\n".join([
             f"順位:{r['オーガニック順位']}位, 商品名:{r['商品名']}, 文字数:{r['商品名文字数']}文字, 価格:{r['寄付金額']}円, レビュー:{r['レビュー数']}件, 評価:{r['レビュー評価']}, URL:{r['商品URL']}"
