@@ -35,7 +35,7 @@ KEYWORD_SYNONYMS = {
     "地鶏": ["鶏", "鶏肉", "炭火焼", "たたき", "もも肉"]
 }
 
-# --- デザイン・スタイル設定 ---
+# --- デザイン・スタイル設定（ダークモードでも文字がくっきり見えるよう配色を固定） ---
 st.markdown("""
 <style>
     @import url('https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap');
@@ -63,9 +63,61 @@ st.markdown("""
         background-color: #ffffff !important; border: 1.5px solid #e6b8be !important; border-radius: 10px !important; padding: 10px 16px !important; box-shadow: 0 2px 6px rgba(184, 46, 62, 0.08) !important;
     }
     div[role="radiogroup"] > label p { color: #2c3e50 !important; font-weight: 700 !important; font-size: 15px !important; }
+
+    /* プライマリボタン（分析開始） */
     div.stButton > button[kind="primary"] {
         background: linear-gradient(90deg, #b82e3e 0%, #c83246 100%) !important; color: #ffffff !important; font-weight: 700 !important; font-size: 18px !important; border: none !important; border-radius: 30px !important; padding: 14px 30px !important; box-shadow: 0 6px 20px rgba(184, 46, 62, 0.35) !important;
     }
+    div.stButton > button[kind="primary"] p { color: #ffffff !important; }
+
+    /* セカンダリ・保存・リンク・Uploadボタン（ダークモード対策） */
+    div.stButton > button[kind="secondary"],
+    div.stDownloadButton > button,
+    div.stLinkButton > a,
+    section[data-testid="stFileUploaderDropzone"] button {
+        background-color: #ffffff !important;
+        color: #2c3e50 !important;
+        border: 1.5px solid #e6b8be !important;
+        border-radius: 12px !important;
+        font-weight: 700 !important;
+        white-space: nowrap !important;
+        box-shadow: 0 2px 6px rgba(184, 46, 62, 0.08) !important;
+    }
+    div.stButton > button[kind="secondary"] p,
+    div.stDownloadButton > button p,
+    div.stLinkButton > a p,
+    section[data-testid="stFileUploaderDropzone"] button span {
+        color: #2c3e50 !important;
+    }
+    div.stButton > button[kind="secondary"]:hover,
+    div.stDownloadButton > button:hover,
+    div.stLinkButton > a:hover,
+    section[data-testid="stFileUploaderDropzone"] button:hover {
+        background-color: #fff5f6 !important;
+        border-color: #b82e3e !important;
+        color: #b82e3e !important;
+    }
+
+    /* タブ（非選択時でも文字がくっきり見えるよう固定） */
+    button[data-baseweb="tab"] {
+        background-color: rgba(255, 255, 255, 0.75) !important;
+        border-radius: 10px 10px 0 0 !important;
+        padding: 8px 18px !important;
+        margin-right: 6px !important;
+    }
+    button[data-baseweb="tab"] p {
+        color: #5a4b4e !important;
+        font-weight: 700 !important;
+        font-size: 15px !important;
+    }
+    button[data-baseweb="tab"][aria-selected="true"] {
+        background-color: #ffffff !important;
+        border-bottom: 3px solid #b82e3e !important;
+    }
+    button[data-baseweb="tab"][aria-selected="true"] p {
+        color: #b82e3e !important;
+    }
+
     .metric-box {
         background: #ffffff; border-radius: 12px; padding: 14px; text-align: center; border: 1.5px solid #f7d5cd; box-shadow: 0 4px 10px rgba(184, 46, 62, 0.06);
     }
@@ -95,9 +147,9 @@ st.markdown("""
 <div class="hero-card">
     <div class="hero-title">🔍 ふるさと納税SEO分析システム</div>
     <div class="hero-subtitle">
-        主要ポータルサイトの上位返礼品データをもとに、AIが市場のトレンドと勝ちパターンを分析します。<br>
-        そのまま使える商品名タイトル案やサムネイル画像の改善指示書など、寄附獲得に向けた具体的な修正案を自動作成します。<br>
-        改善したい返礼品のURLや画像を登録すれば、現状を踏まえたより精度の高い個別診断も可能です。
+        主要ポータルサイトの上位返礼品データをもとに、総務省の募集適正基準に配慮した改善レポートをAIが自動作成します。<br>
+        返礼品の企画（容量・定期便・発送時期）や、地域の事業者様へそのまま共有できる分かりやすい改善案も出力可能です。<br>
+        改善したい返礼品のURLや画像、想定寄付額を登録すれば、現状を踏まえたより精度の高い個別診断も行えます。
     </div>
 </div>
 """, unsafe_allow_html=True)
@@ -620,10 +672,11 @@ def clean_ai_html(raw_text):
 # --- 入力エリア ---
 portal_name = st.selectbox("1. 対象ポータルサイトを選択", ["楽天ふるさと納税", "ふるさとチョイス", "さとふる", "ふるなび"])
 search_keyword = st.text_input("2. 分析したいキーワードを入力", value="米", placeholder="例：米、ハンバーグ、シャインマスカット、うなぎ")
-target_url = st.text_input("3. 改善したい特定の返礼品URLを入力（任意）", value="", placeholder="https://...")
-uploaded_files = st.file_uploader("4. 診断したい返礼品画像をアップロード（任意・最大10枚まで）", type=["jpg", "jpeg", "png"], accept_multiple_files=True)
+planned_spec = st.text_input("3. 自自治体の想定寄付額・内容量（任意）", value="", placeholder="例：15,000円 / 5kg、20,000円 / 定期便3回 など")
+target_url = st.text_input("4. 改善したい特定の返礼品URLを入力（任意）", value="", placeholder="https://...")
+uploaded_files = st.file_uploader("5. 診断したい返礼品画像をアップロード（任意・最大10枚まで）", type=["jpg", "jpeg", "png"], accept_multiple_files=True)
 analysis_mode = st.radio(
-    "5. AI分析モードを選択",
+    "6. AI分析モードを選択",
     [
         "⚡ 標準スピード分析（目安：約20〜40秒）",
         "🧠 徹底ディープ分析（目安：約1〜2分）"
@@ -645,8 +698,8 @@ if uploaded_files:
         except Exception:
             st.warning(f"⚠️ {file.name} は破損しているか未対応の形式です。")
 
-# --- 実行＆キャッシュクリアボタン ---
-col_run, col_clear = st.columns([4, 1])
+# --- 実行＆キャッシュクリアボタン（改行崩れしない比率に調整） ---
+col_run, col_clear = st.columns([3.2, 1.3])
 with col_run:
     run_clicked = st.button("🚀 API実データ取得＆AI分析を開始する", type="primary", use_container_width=True)
 with col_clear:
@@ -683,39 +736,46 @@ if run_clicked:
             for _, r in df.iterrows()
         ])
 
+    planned_spec_text = f"\n▼ 【自自治体の想定寄付額・内容量】\n{planned_spec.strip()}\n（※この条件を前提に、競合との価格差や容量差を踏まえた現実的な差別化・企画案を提案してください）\n" if planned_spec.strip() else ""
     target_info_text = f"\n▼ 【特別診断対象返礼品】\nURL: {target_data['url']}\n現在の商品名: {target_data['title']}\n現在の説明文抜粋: {target_data['description']}\n" if target_data else ""
 
     if uploaded_images:
-        img_inst = "ユーザーから実際の返礼品画像がアップロードされています。画像を直接視覚的に分析し、デザインの改善点を指摘してください。"
-        img_sec = "アップロードされた画像の色合い・構図・文字サイズ・余白・シズル感を直接評価し、デザイナーがそのまま使えるように【POINT 1】〜【POINT 8】の形式で超具体的に修正指示を出力してください。"
+        img_inst = "ユーザーから実際の返礼品画像がアップロードされています。画像を直接視覚的に分析し、地域の事業者様にも分かりやすい言葉で写真の改善点を提案してください。"
+        img_sec = "アップロードされた画像の明るさ・構図・文字の読みやすさ・余白・美味しそうに見える工夫を直接評価し、事業者様や制作担当者がそのまま使えるように【POINT 1】〜【POINT 8】の形式で分かりやすく具体的な修正指示を出力してください。"
     else:
-        img_inst = "画像はアップロードされていません。ダミー画像タグ（<img>）は一切出力せず、テキストのみで具体的なサムネイル構成案を作成してください。"
-        img_sec = "サムネイル画像に入れるべきキャッチコピー・バッジ・構図・配色・余白の取り方を、デザイナーへそのまま発注できるレベルで【POINT 1】〜【POINT 8】の形式で具体的に指導してください（<img>タグは出力禁止）。"
+        img_inst = "画像はアップロードされていません。返礼品に最適なサムネイル画像の構成案を文章で具体的に作成してください。"
+        img_sec = "サムネイル画像に入れるべき見出し・ラベル・写真の撮り方・配色・余白の取り方を、事業者様や制作担当者へそのまま依頼できるレベルで【POINT 1】〜【POINT 8】の形式で具体的に指導してください。"
 
-    combined_prompt = f"""あなたは「ふるさと納税およびEコマース」の最高峰クリエイティブディレクター＆SEOアナリストです。
-ポータルサイト「{portal_name}」におけるキーワード「{search_keyword}」の市場動向を分析し、クライアントへそのまま提出できるプロ品質のHTMLレポートを出力してください。
+    combined_prompt = f"""あなたは「自治体のふるさと納税担当職員」と「地域の返礼品事業者」に伴走する、ふるさと納税専門の企画・マーケティングアドバイザーです。
+ポータルサイト「{portal_name}」におけるキーワード「{search_keyword}」の市場動向を分析し、庁内の検討資料および地域の事業者様への共有資料としてそのまま使えるプロ品質のHTMLレポートを出力してください。
 
 {img_inst}
 
-※「1. 実際の上位商品の特徴（比較表）」はシステム側で自動生成して先頭に結合するため、あなたは必ず <h2>2. 成功パターン から出力を開始してください。
+※「1. 実際の上位商品の特徴（比較表）」はシステム側で自動生成して先頭に結合するため、あなたは必ず <h2>2. 返礼品企画のヒントと上位の共通点 から出力を開始してください。
 
 以下の「取得した競合データ（全{len(df)}件）」を根拠として分析してください。
 {real_data_text}
+{planned_spec_text}
 
-<h2>2. 成功パターン（上位の共通点・キーワード戦略・{metric_name}獲得要因）</h2>
-（最低5つ以上の具体的な成功法則を、上記データの具体的な商品名・金額・{metric_name}・キーワードを交えて詳細に解説）
-<h2>3. NG施策（クリック率・CVRを下げる避けるべきこと）</h2>
-（最低5つ以上のやりがちな失敗例と、それがなぜ寄附者に選ばれないのかを具体的に指摘）
-<h2>4. 【重要】画像ビジュアル詳細診断＆改善クリエイティブ指示書</h2>
+<h2>2. 返礼品企画のヒントと上位の共通点（容量・定期便・発送時期・キーワード）</h2>
+（上位商品の共通点をもとに、①価格帯・容量バリエーション ②定期便や小分けの需要 ③発送時期・先行予約の傾向 ④検索されやすいキーワード戦略 ⑤{metric_name}が増えている要因 の5つ以上を、具体的な数字や商品名を交えて分かりやすく解説。想定寄付額・内容量の入力がある場合は、その条件で勝つための差別化方針も明記）
+<h2>3. 避けるべき表現・NG施策（総務省基準・寄附者に選ばれない要因）</h2>
+（①総務省の募集適正基準・景品表示法に抵触しやすい表現の注意点 ②写真やページ構成で寄附者が離脱しやすいポイント など、最低5つ以上を具体的に解説）
+<h2>4. 【重要】写真・サムネイル画像の改善指示書</h2>
 （{img_sec}）
-<h2>5. アクションプラン（明日からやるべき具体改善策・優先度順）</h2>
-（【最優先・即日対応】【中期・ページ改善】【長期・{metric_name}対策】の3段階に分けて合計6つ以上の具体的な行動計画を提示）
-<h2>6. 【コピペ用】改善後の推奨商品名タイトル案（5パターン）</h2>
-（①SEO網羅型 ②クリック率・お得感重視 ③ギフト・品質訴求 ④小分け・利便性訴求 ⑤発送時期・訳あり訴求 の5パターンをそのまま使える文字数で提案）
-<h2>7. 【指定返礼品の特別診断】</h2>（※対象URL情報がある場合のみ、現在のタイトルと説明文の課題点とBefore/After改善案を詳細に記載。URLがない場合は「対象URLの指定なし」と1行のみ記載）
+<h2>5. アクションプラン（明日から取り組む改善策・優先度順）</h2>
+（【最優先・即日対応】【中期・ページと企画の改善】【長期・{metric_name}とリピート対策】の3段階に分けて合計6つ以上の具体的な行動計画を提示）
+<h2>6. 【コピペ用】改善後の推奨商品名タイトル案（5パターン・総務省基準準拠）</h2>
+（①検索キーワード網羅型 ②大容量・満足感訴求 ③贈答用・品質訴求 ④小分け・使いやすさ訴求 ⑤発送時期・訳あり訴求 の5パターンをそのまま使える文字数で提案）
+<h2>7. 【地域の事業者様向け】そのまま渡せる改善お願いメモ</h2>
+（専門用語を使わず、自治体の担当者が地域の農家さんや事業者さんにメールや打ち合わせでそのまま共有できる、丁寧で分かりやすい箇条書きの改善ポイント3〜5点）
+<h2>8. 【指定返礼品の特別診断】</h2>（※対象URL情報がある場合のみ、現在のタイトルと説明文の課題点とBefore/After改善案を詳細に記載。URLがない場合は「対象URLの指定なし」と1行のみ記載）
 
-【厳守事項】
-・英語のメモ、思考プロセス、挨拶、前置きは一切書かず、必ず <h2>2. 成功パターン から直接出力すること。
+【厳守事項（法令・総務省基準・出力形式）】
+・総務省のふるさと納税募集適正基準および景品表示法を厳守すること。「お得」「激安」「コスパ最強」「還元率」「実質無料」「根拠のないNo.1・ランキング1位」など、過度な経済的利益を強調する表現や根拠のない最上級表現はタイトル案・本文ともに絶対に使用しないこと。
+・EC専門用語（CVR、SEO、シズル感など）は極力避け、「寄附につながる率」「検索で見つかりやすさ」「美味しそうに見える工夫」など、自治体職員や地域の事業者様にも直感的に伝わる表現を使うこと。
+・HTMLの <img> タグは一切出力せず、かつ「画像タグは使用せず〜」などのメタ注記もレポート本文に絶対に書かないこと。
+・英語のメモ、思考プロセス、挨拶、前置きは一切書かず、必ず <h2>2. 返礼品企画のヒントと上位の共通点 から直接出力すること。
 ・重要なキーワードは <mark>キーワード</mark> で強調すること（**などのマークダウン記号は使用禁止）。
 {target_info_text}"""
 
@@ -832,8 +892,8 @@ if "analysis_result" in st.session_state:
     dl1, dl2 = st.columns(2)
     now_tag = datetime.datetime.now().strftime('%Y%m%d_%H%M')
     with dl1:
-        full_html_doc = f"<html><head><meta charset='utf-8'><title>{kw}_SEO分析レポート</title></head><body style='font-family:sans-serif; padding:24px; line-height:1.8;'>{report_text}</body></html>"
-        st.download_button("📥 レポートをHTMLで保存", data=full_html_doc.encode('utf-8'), file_name=f"SEOレポート_{kw}_{now_tag}.html", mime="text/html", use_container_width=True)
+        full_html_doc = f"<html><head><meta charset='utf-8'><title>{kw}_ふるさと納税分析レポート</title></head><body style='font-family:sans-serif; padding:24px; line-height:1.8;'>{report_text}</body></html>"
+        st.download_button("📥 レポートをHTMLで保存（印刷・PDF化用）", data=full_html_doc.encode('utf-8'), file_name=f"ふるさと納税分析レポート_{kw}_{now_tag}.html", mime="text/html", use_container_width=True)
     with dl2:
         st.download_button("📥 競合データをCSVで保存", data=df.to_csv(index=False).encode('utf-8-sig'), file_name=f"競合データ_{kw}_{now_tag}.csv", mime="text/csv", use_container_width=True)
 
