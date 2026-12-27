@@ -165,43 +165,83 @@ def scrape_target_page(url):
             pass
     return {"url": url, "title": "指定の返礼品", "description": "詳細はリンク先を参照"}
 
+def parse_rating_from_html(html_txt):
+    """詳細ページHTMLから評価（1.0〜5.0）とレビュー数を抽出する"""
+    score, count = 0.0, 0
+    # 1. JSON-LD等の構造化データ
+    m_json_score = re.search(r'"ratingValue"\s*:\s*"?([1-5](?:\.\d{1,2})?)"?', html_txt)
+    if m_json_score:
+        val = safe_float(m_json_score.group(1), 0.0)
+        if 1.0 <= val <= 5.0:
+            score = val
+
+    m_json_cnt = re.search(r'"(?:reviewCount|ratingCount)"\s*:\s*"?([0-9,]+)"?', html_txt)
+    if m_json_cnt:
+        count = safe_int(m_json_cnt.group(1), 0)
+
+    if score > 0.0:
+        return score, count
+
+    soup = BeautifulSoup(html_txt, 'html.parser')
+    # 2. 星マークのCSS幅（width: 90% -> 4.5）やクラス名から逆算
+    for el in soup.find_all(['span', 'div', 'p', 'i']):
+        cls_str = " ".join(el.get("class", [])).lower()
+        if any(k in cls_str for k in ["star", "rate", "rating", "review"]):
+            style = el.get("style", "")
+            m_w = re.search(r'width\s*:\s*([0-9.]+)\s*%', style)
+            if m_w:
+                pct = safe_float(m_w.group(1), 0.0)
+                if 20.0 <= pct <= 100.0:
+                    score = round(pct / 20.0, 1)
+                    break
+            m_c = re.search(r'(?:star|rate|rating)[-_]?([1-5])[-_]?([0-9])', cls_str)
+            if m_c:
+                val = safe_float(f"{m_c.group(1)}.{m_c.group(2)}", 0.0)
+                if 1.0 <= val <= 5.0:
+                    score = val
+                    break
+
+    # 3. ページ本文から「4.5 (2331)」形式を抽出
+    if score == 0.0:
+        page_txt = soup.get_text(" ", strip=True)
+        m_pair = re.search(r'([1-5]\.[0-9])\s*[\(（]\s*([0-9,]+)\s*件?\s*[\)）]', page_txt)
+        if m_pair:
+            val = safe_float(m_pair.group(1), 0.0)
+            if 1.0 <= val <= 5.0:
+                score = val
+                if count == 0:
+                    count = safe_int(m_pair.group(2), 0)
+
+    return score, count
+
 def fetch_detail_rating(item):
-    """検索結果で評価が0.0だった商品の詳細ページから評価とレビュー数を高速補完する"""
+    """検索結果で評価が0.0だった商品の詳細ページから評価を補完（直接→ScrapingAntの2段階）"""
     if item.get('レビュー評価', 0.0) > 0.0 and item.get('レビュー数', 0) > 0:
         return item
     url = item.get('商品URL', '')
     if not url or not url.startswith('http'):
         return item
-    try:
-        res = requests.get(url, headers=BROWSER_HEADERS, timeout=7)
-        if res.status_code == 200:
-            html_txt = safe_decode_response(res)
-            # 1. JSON-LD等の構造化データ（ratingValue / reviewCount）から優先抽出
-            if item.get('レビュー評価', 0.0) == 0.0:
-                m_json_score = re.search(r'"ratingValue"\s*:\s*"?([1-5](?:\.\d{1,2})?)"?', html_txt)
-                if m_json_score:
-                    val = safe_float(m_json_score.group(1), 0.0)
-                    if 1.0 <= val <= 5.0:
-                        item['レビュー評価'] = val
 
-            if item.get('レビュー数', 0) == 0:
-                m_json_cnt = re.search(r'"(?:reviewCount|ratingCount)"\s*:\s*"?([0-9,]+)"?', html_txt)
-                if m_json_cnt:
-                    item['レビュー数'] = safe_int(m_json_cnt.group(1), 0)
-
-            # 2. 構造化データにない場合はページ本文から「4.5 (2331)」形式を抽出
-            if item.get('レビュー評価', 0.0) == 0.0:
-                soup = BeautifulSoup(html_txt, 'html.parser')
-                page_txt = soup.get_text(" ", strip=True)
-                m_pair = re.search(r'([1-5]\.[0-9])\s*[\(（]\s*([0-9,]+)\s*件?\s*[\)）]', page_txt)
-                if m_pair:
-                    val = safe_float(m_pair.group(1), 0.0)
-                    if 1.0 <= val <= 5.0:
-                        item['レビュー評価'] = val
-                        if item.get('レビュー数', 0) == 0:
-                            item['レビュー数'] = safe_int(m_pair.group(2), 0)
-    except Exception:
-        pass
+    for mode in ["direct", "scrapingant"]:
+        try:
+            if mode == "direct":
+                res = requests.get(url, headers=BROWSER_HEADERS, timeout=7)
+            else:
+                res = requests.get(
+                    "https://api.scrapingant.com/v2/general",
+                    params={'x-api-key': SCRAPINGANT_API_KEY, 'url': url, 'proxy_country': 'JP', 'browser': 'false'},
+                    timeout=15
+                )
+            if res.status_code == 200:
+                score, count = parse_rating_from_html(safe_decode_response(res))
+                if score > 0.0 and item.get('レビュー評価', 0.0) == 0.0:
+                    item['レビュー評価'] = score
+                if count > 0 and item.get('レビュー数', 0) == 0:
+                    item['レビュー数'] = count
+                if item.get('レビュー評価', 0.0) > 0.0:
+                    break
+        except Exception:
+            pass
     return item
 
 def enrich_items_with_detail_scores(items):
@@ -276,7 +316,7 @@ def extract_metrics_from_card(card_text, parent_card=None):
         if 1.0 <= val <= 5.0:
             rev_score = val
 
-    # テキストに評価がない場合、星アイコンのaltやaria-labelから抽出
+    # テキストに評価がない場合、星アイコンのalt・aria-label・CSS幅から抽出
     if rev_score == 0.0 and parent_card:
         for el in parent_card.find_all(['img', 'span', 'div']):
             attr_str = f"{el.get('alt', '')} {el.get('aria-label', '')}"
@@ -286,6 +326,14 @@ def extract_metrics_from_card(card_text, parent_card=None):
                 if 1.0 <= val <= 5.0:
                     rev_score = val
                     break
+            cls_str = " ".join(el.get("class", [])).lower()
+            if any(k in cls_str for k in ["star", "rate", "rating"]):
+                m_w = re.search(r'width\s*:\s*([0-9.]+)\s*%', el.get("style", ""))
+                if m_w:
+                    pct = safe_float(m_w.group(1), 0.0)
+                    if 20.0 <= pct <= 100.0:
+                        rev_score = round(pct / 20.0, 1)
+                        break
 
     rev_count = 0
     rev_patterns = [
@@ -311,7 +359,7 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern, sort_by_impres
         noise.decompose()
 
     kw_tokens = [w for w in re.split(r'[\s ]+', keyword.strip()) if w]
-    strict_items, relaxed_items = [], []
+    strict_items = []
     seen_urls = set()
 
     collect_limit = 20 if sort_by_impressions else 5
@@ -339,32 +387,24 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern, sort_by_impres
         if is_pr_or_ad_item(raw_href, a, parent, title):
             continue
 
+        # キーワードが含まれない無関係な商品（おすすめ枠のシャツやギフト券等）は厳格に除外
+        if kw_tokens and not any(tok in title for tok in kw_tokens):
+            continue
+
         card_text = parent.get_text(" ", strip=True) if parent else title
         price, rev_count, rev_score = extract_metrics_from_card(card_text, parent)
 
         seen_urls.add(href)
-        item_dict = {
+        strict_items.append({
             'オーガニック順位': 0, '商品名': title[:120], '商品名文字数': len(title),
-            'キーワード重複回数': title.count(keyword), '寄付金額': price,
-            'レビュー数': rev_count, 'レビュー評価': rev_score,
-            '説明文文字数': len(title), '商品URL': href
-        }
-
-        if not kw_tokens or any(tok in title for tok in kw_tokens):
-            strict_items.append(item_dict)
-        elif re.search(r'[0-9,]+\s*円', card_text):
-            relaxed_items.append(item_dict)
+            '寄付金額': price, 'レビュー数': rev_count, 'レビュー評価': rev_score,
+            '商品URL': href
+        })
 
         if len(strict_items) >= collect_limit:
             break
 
     final_items = strict_items[:]
-    if len(final_items) < collect_limit:
-        for r_item in relaxed_items:
-            if len(final_items) >= collect_limit:
-                break
-            final_items.append(r_item)
-
     if sort_by_impressions:
         final_items.sort(key=lambda x: x['レビュー数'], reverse=True)
         final_items = final_items[:5]
@@ -409,9 +449,10 @@ def get_market_real_data(portal, keyword, app_id, access_key):
                             continue
                         items.append({
                             'オーガニック順位': rank, '商品名': t[:120], '商品名文字数': len(t),
-                            'キーワード重複回数': t.count(keyword), '寄付金額': safe_int(item.get("itemPrice"), 10000),
-                            'レビュー数': safe_int(item.get("reviewCount"), 0), 'レビュー評価': safe_float(item.get("reviewAverage"), 0.0),
-                            '説明文文字数': len(str(item.get("itemCaption", t))), '商品URL': u
+                            '寄付金額': safe_int(item.get("itemPrice"), 10000),
+                            'レビュー数': safe_int(item.get("reviewCount"), 0),
+                            'レビュー評価': safe_float(item.get("reviewAverage"), 0.0),
+                            '商品URL': u
                         })
                         rank += 1
                         if rank > 5:
@@ -419,22 +460,23 @@ def get_market_real_data(portal, keyword, app_id, access_key):
                     if items:
                         source_note = "楽天公式API（自然検索上位）"
                     else:
-                        debug_logs.append(f"楽天API: HTTP 200 だが該当商品0件")
+                        debug_logs.append("楽天API: HTTP 200 だが該当商品0件")
                 else:
                     debug_logs.append(f"楽天API: HTTP {res.status_code} ({res.text[:100]})")
             except Exception as e:
                 debug_logs.append(f"楽天API 例外: {str(e)[:120]}")
 
+    # (検索URL, ベースURL, リンク正規表現, browser描画有無, 待機するCSSセレクタ, 直接アクセス許可)
     portal_configs = {
-        "楽天ふるさと納税": (f"https://search.rakuten.co.jp/search/mall/{q_furusato}/", "https://search.rakuten.co.jp/", r'https://item\.rakuten\.co\.jp/[^/]+/[^/]+', 'false', None),
-        "ふるさとチョイス": (f"https://www.furusato-tax.jp/search?q={q}", "https://www.furusato-tax.jp/", r'/product/detail/\d+/\d+', 'true', 'a[href*="/product/detail/"]'),
-        "さとふる": (f"https://www.satofull.jp/products/list.php?q={q}", "https://www.satofull.jp/", r'/products/detail\.php.*product_id=\d+', 'true', 'a[href*="product_id="]'),
-        "ふるなび": (f"https://furunavi.jp/Product/Search?keyword={q}", "https://furunavi.jp/", r'product_detail\.aspx.*pid=\d+', 'true', 'a[href*="pid="]')
+        "楽天ふるさと納税": (f"https://search.rakuten.co.jp/search/mall/{q_furusato}/", "https://search.rakuten.co.jp/", r'https://item\.rakuten\.co\.jp/[^/]+/[^/]+', 'false', None, True),
+        "ふるさとチョイス": (f"https://www.furusato-tax.jp/search?q={q}", "https://www.furusato-tax.jp/", r'/product/detail/\d+/\d+', 'true', 'a[href*="/product/detail/"]', True),
+        "さとふる": (f"https://www.satofull.jp/products/list.php?q={q}", "https://www.satofull.jp/", r'/products/detail\.php.*product_id=\d+', 'true', 'a[href*="product_id="]', True),
+        "ふるなび": (f"https://furunavi.jp/Product/Search?keyword={q}", "https://furunavi.jp/", r'product_detail\.aspx.*pid=\d+', 'true', 'a[href*="pid="]', False)
     }
-    search_url, base_url, link_pattern, use_browser, wait_selector = portal_configs.get(portal, portal_configs["楽天ふるさと納税"])
+    search_url, base_url, link_pattern, use_browser, wait_selector, allow_direct = portal_configs.get(portal, portal_configs["楽天ふるさと納税"])
 
-    # 2. 直接アクセス
-    if len(items) < 3:
+    # 2. 直接アクセス（ふるなびはJS描画必須のためスキップ）
+    if len(items) < 3 and allow_direct:
         try:
             res = requests.get(search_url, headers=BROWSER_HEADERS, timeout=10)
             if res.status_code == 200:
@@ -479,7 +521,7 @@ def get_market_real_data(portal, keyword, app_id, access_key):
             except Exception as e:
                 debug_logs.append(f"ScrapingAnt({idx}回目) 例外: {str(e)[:120]}")
 
-    # 4. 評価が0.0の商品があれば詳細ページから並列補完（さとふる等の星アイコン対策）
+    # 4. 評価が0.0の商品があれば詳細ページから並列補完
     if items:
         items = enrich_items_with_detail_scores(items)
 
@@ -737,6 +779,12 @@ if "analysis_result" in st.session_state:
     with tab1:
         st.markdown(f'<div class="report-card">{report_text}</div>', unsafe_allow_html=True)
     with tab2:
-        display_df = df.rename(columns={'レビュー数': '感想数'}) if res_obj["portal"] == "ふるさとチョイス" else df
-        st.dataframe(display_df, use_container_width=True)
+        display_cols = ['オーガニック順位', '商品名', '寄付金額', 'レビュー数', 'レビュー評価', '商品URL']
+        display_df = df[[c for c in display_cols if c in df.columns]].copy()
+        display_df = display_df.rename(columns={
+            'オーガニック順位': '順位',
+            'レビュー数': '感想数' if res_obj["portal"] == "ふるさとチョイス" else 'レビュー数',
+            'レビュー評価': '評価'
+        })
+        st.dataframe(display_df, use_container_width=True, hide_index=True)
 # === コード終了 ===
