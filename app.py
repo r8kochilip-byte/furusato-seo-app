@@ -417,7 +417,7 @@ def extract_metrics_from_card(card_text, parent_card=None):
 
     return price, rev_count, rev_score
 
-def parse_portal_html(html_text, keyword, base_url, link_pattern, sort_by_impressions=False):
+def parse_portal_html(html_text, keyword, base_url, link_pattern, sort_by_count=False):
     soup = BeautifulSoup(html_text, 'html.parser')
 
     for noise in soup.find_all(['header', 'footer', 'nav', 'aside']):
@@ -427,7 +427,8 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern, sort_by_impres
     strict_items = []
     seen_urls = set()
 
-    collect_limit = 20 if sort_by_impressions else 5
+    # レビュー数・感想数でランキング化する場合は多め（最大20件）に取得してから並べ替える
+    collect_limit = 20 if sort_by_count else 5
 
     for a in soup.find_all('a', href=re.compile(link_pattern, re.IGNORECASE)):
         raw_href = a.get('href', '')
@@ -469,7 +470,7 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern, sort_by_impres
             break
 
     final_items = strict_items[:]
-    if sort_by_impressions:
+    if sort_by_count:
         final_items.sort(key=lambda x: x['レビュー数'], reverse=True)
         final_items = final_items[:5]
 
@@ -484,7 +485,7 @@ def build_top_items_html(df, portal, keyword):
     if portal == "ふるさとチョイス":
         criteria = "ふるさとチョイスの検索結果から感想数が多い順に上位を抽出（PR枠除外）"
     elif portal == "ふるなび":
-        criteria = "ふるなびの「レビュー件数順」上位を抽出（PR枠除外）"
+        criteria = "ふるなびの検索結果からレビュー数が多い順に上位を抽出（PR枠除外）"
     elif portal == "楽天ふるさと納税":
         criteria = "楽天ふるさと納税の自然検索（おすすめ順）上位を抽出（PR枠除外）"
     else:
@@ -523,6 +524,7 @@ def get_market_real_data(portal, keyword, app_id, access_key):
     q_furusato = urllib.parse.quote(f"ふるさと納税 {keyword}")
     is_choice = (portal == "ふるさとチョイス")
     is_furunavi = (portal == "ふるなび")
+    sort_by_count = (is_choice or is_furunavi)
 
     # 1. 楽天公式API
     if portal == "楽天ふるさと納税" and app_id:
@@ -582,7 +584,7 @@ def get_market_real_data(portal, keyword, app_id, access_key):
             res = requests.get(search_url, headers=BROWSER_HEADERS, timeout=10)
             if res.status_code == 200:
                 html_txt = safe_decode_response(res)
-                parsed = parse_portal_html(html_txt, keyword, base_url, link_pattern, sort_by_impressions=is_choice)
+                parsed = parse_portal_html(html_txt, keyword, base_url, link_pattern, sort_by_count=sort_by_count)
                 if len(parsed) >= 3:
                     items = parsed
                     source_note = f"{portal} 検索ページ直接解析（感想数順・高速取得）" if is_choice else f"{portal} 検索ページ直接解析（高速取得）"
@@ -613,13 +615,13 @@ def get_market_real_data(portal, keyword, app_id, access_key):
                     res = requests.get("https://api.scrapingant.com/v2/general", params=params, timeout=35)
                     if res.status_code == 200:
                         html_txt = safe_decode_response(res)
-                        parsed = parse_portal_html(html_txt, keyword, base_url, link_pattern, sort_by_impressions=is_choice)
+                        parsed = parse_portal_html(html_txt, keyword, base_url, link_pattern, sort_by_count=sort_by_count)
                         if parsed:
                             items = parsed
                             if is_choice:
                                 source_note = f"{portal} 検索結果ページ直接解析（感想数順）"
                             elif is_furunavi:
-                                source_note = f"{portal} 検索結果ページ直接解析（レビュー件数順）"
+                                source_note = f"{portal} 検索結果ページ直接解析（レビュー数順）"
                             else:
                                 source_note = f"{portal} 検索結果ページ直接解析"
                             break
