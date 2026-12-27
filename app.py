@@ -1,5 +1,6 @@
 import streamlit as st
 import re
+import html
 import datetime
 import urllib.parse
 import pandas as pd
@@ -12,16 +13,26 @@ from PIL import Image
 
 st.set_page_config(page_title="ふるさと納税SEO分析システム", page_icon="🔍", layout="centered")
 
-# --- APIキー・連携URL設定（Secretsから読み込み） ---
+# --- APIキー・連携URL設定（すべてSecretsから安全に読み込み） ---
 active_api_key = st.secrets.get("GEMINI_API_KEY", "").strip()
 RAKUTEN_APP_ID = st.secrets.get("RAKUTEN_APP_ID", "").strip()
 RAKUTEN_ACCESS_KEY = st.secrets.get("RAKUTEN_ACCESS_KEY", "").strip()
+SCRAPINGANT_API_KEY = st.secrets.get("SCRAPINGANT_API_KEY", "").strip()
 DEFAULT_GAS_URL = "https://script.google.com/a/macros/uproject.jp/s/AKfycby6Vdg2dTPIldJ2pl99M9NXiEjUKLCmTBOf72odGuscQDrt6zmyTXlFJCgSsE2AuQRvCQ/exec"
-SCRAPINGANT_API_KEY = st.secrets.get("SCRAPINGANT_API_KEY", "25082eaa554e4bb498a613df0a3648e1").strip()
 
 BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
     "Accept-Language": "ja,en-US;q=0.9,en;q=0.8"
+}
+
+# 漢字・表記ゆれで人気返礼品を取りこぼさないための関連語辞書
+KEYWORD_SYNONYMS = {
+    "米": ["お米", "精米", "玄米", "無洗米", "コシヒカリ", "こしひかり", "つや姫", "ななつぼし", "ひとめぼれ", "あきたこまち", "ゆめぴりか", "ヒノヒカリ", "新米", "ブレンド米"],
+    "お米": ["米", "精米", "玄米", "無洗米", "コシヒカリ", "こしひかり", "つや姫", "ななつぼし", "ひとめぼれ", "あきたこまち", "ゆめぴりか", "新米"],
+    "牛": ["牛肉", "和牛", "黒毛和牛", "ステーキ", "焼肉", "すき焼き", "しゃぶしゃぶ", "切り落とし", "牛タン"],
+    "豚": ["豚肉", "ロース", "バラ", "切り落とし", "しゃぶしゃぶ", "とんかつ"],
+    "鶏": ["鶏肉", "地鶏", "もも肉", "むね肉", "唐揚げ", "炭火焼"],
+    "地鶏": ["鶏", "鶏肉", "炭火焼", "たたき", "もも肉"]
 }
 
 # --- デザイン・スタイル設定 ---
@@ -71,10 +82,14 @@ st.markdown("""
     .report-card ul, .report-card ol { padding-left: 22px; margin-bottom: 14px; }
     .report-card li { margin-bottom: 8px; }
     .report-card table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px; }
-    .report-card th { background-color: #b82e3e; color: #ffffff; padding: 10px 12px; text-align: left; border: 1px solid #e6b8be; }
+    .report-card th { background-color: #b82e3e; color: #ffffff; padding: 10px 12px; text-align: left; border: 1px solid #e6b8be; white-space: nowrap; }
     .report-card td { padding: 10px 12px; border: 1px solid #f0d5d8; vertical-align: top; }
+    .report-card td.col-title { min-width: 220px; }
+    .report-card td.col-num { white-space: nowrap; text-align: right; }
+    .report-card td.col-rank { white-space: nowrap; text-align: center; font-weight: 700; }
     .report-card tr:nth-child(even) td { background-color: #fff9fa; }
     .report-card a { color: #b82e3e; font-weight: 700; text-decoration: underline; }
+    .rank-note { font-size: 13px; color: #5a4b4e; margin-bottom: 10px; background: #fff9fa; padding: 8px 12px; border-radius: 6px; border: 1px solid #f0d5d8; }
     mark { background-color: #fff3cd; padding: 2px 6px; border-radius: 4px; color: #856404; font-weight: bold; }
 </style>
 <div class="hero-card">
@@ -110,6 +125,15 @@ def safe_decode_response(res):
         res.encoding = res.apparent_encoding or 'shift_jis'
         return res.text
 
+def expand_keyword_tokens(keyword):
+    """検索キーワードに関連語を加えて、人気銘柄の取りこぼしを防ぐ"""
+    base_tokens = [w for w in re.split(r'[\s ]+', keyword.strip()) if w]
+    expanded = list(base_tokens)
+    for tok in base_tokens:
+        if tok in KEYWORD_SYNONYMS:
+            expanded.extend(KEYWORD_SYNONYMS[tok])
+    return list(dict.fromkeys(expanded))
+
 def is_pr_or_ad_item(raw_href, a_tag, parent_card, title):
     """PR枠・広告枠（楽天RPPや各ポータルのスポンサー枠）を判定して除外する"""
     href_lower = (raw_href or "").lower()
@@ -144,7 +168,8 @@ def is_pr_or_ad_item(raw_href, a_tag, parent_card, title):
 def scrape_target_page(url):
     if not url or not url.startswith("http"):
         return None
-    for mode in ["direct", "scrapingant"]:
+    modes = ["direct", "scrapingant"] if SCRAPINGANT_API_KEY else ["direct"]
+    for mode in modes:
         try:
             if mode == "direct":
                 res = requests.get(url, headers=BROWSER_HEADERS, timeout=8)
@@ -168,7 +193,6 @@ def scrape_target_page(url):
 def parse_rating_from_html(html_txt):
     """詳細ページHTMLから評価（1.0〜5.0）とレビュー数を抽出する"""
     score, count = 0.0, 0
-    # 1. JSON-LD等の構造化データ
     m_json_score = re.search(r'"ratingValue"\s*:\s*"?([1-5](?:\.\d{1,2})?)"?', html_txt)
     if m_json_score:
         val = safe_float(m_json_score.group(1), 0.0)
@@ -183,7 +207,6 @@ def parse_rating_from_html(html_txt):
         return score, count
 
     soup = BeautifulSoup(html_txt, 'html.parser')
-    # 2. 星マークのCSS幅（width: 90% -> 4.5）やクラス名から逆算
     for el in soup.find_all(['span', 'div', 'p', 'i']):
         cls_str = " ".join(el.get("class", [])).lower()
         if any(k in cls_str for k in ["star", "rate", "rating", "review"]):
@@ -201,7 +224,6 @@ def parse_rating_from_html(html_txt):
                     score = val
                     break
 
-    # 3. ページ本文から「4.5 (2331)」形式を抽出
     if score == 0.0:
         page_txt = soup.get_text(" ", strip=True)
         m_pair = re.search(r'([1-5]\.[0-9])\s*[\(（]\s*([0-9,]+)\s*件?\s*[\)）]', page_txt)
@@ -215,14 +237,15 @@ def parse_rating_from_html(html_txt):
     return score, count
 
 def fetch_detail_rating(item):
-    """検索結果で評価が0.0だった商品の詳細ページから評価を補完（直接→ScrapingAntの2段階）"""
+    """検索結果で評価が0.0だった商品の詳細ページから評価を補完"""
     if item.get('レビュー評価', 0.0) > 0.0 and item.get('レビュー数', 0) > 0:
         return item
     url = item.get('商品URL', '')
     if not url or not url.startswith('http'):
         return item
 
-    for mode in ["direct", "scrapingant"]:
+    modes = ["direct", "scrapingant"] if SCRAPINGANT_API_KEY else ["direct"]
+    for mode in modes:
         try:
             if mode == "direct":
                 res = requests.get(url, headers=BROWSER_HEADERS, timeout=7)
@@ -253,15 +276,6 @@ def enrich_items_with_detail_scores(items):
         return items
     with ThreadPoolExecutor(max_workers=5) as ex:
         return list(ex.map(fetch_detail_rating, items))
-
-def get_improvement_image_url(keyword):
-    if any(k in keyword for k in ["肉", "ハンバーグ", "牛", "豚", "鶏", "ステーキ"]):
-        return "https://images.unsplash.com/photo-1555939594-58d7cb561ad1?auto=format&fit=crop&w=600&q=80"
-    elif any(k in keyword for k in ["海鮮", "蟹", "ホタテ", "いくら", "魚", "うなぎ", "鮭"]):
-        return "https://images.unsplash.com/photo-1611143669185-af224c5e3252?auto=format&fit=crop&w=600&q=80"
-    elif any(k in keyword for k in ["果物", "フルーツ", "シャインマスカット", "いちご", "みかん", "りんご"]):
-        return "https://images.unsplash.com/photo-1610832958506-aa56368176cf?auto=format&fit=crop&w=600&q=80"
-    return "https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=600&q=80"
 
 def find_product_card(a_tag):
     """商品リンクから、価格（円）を含む最小の商品カード要素を特定する"""
@@ -316,7 +330,6 @@ def extract_metrics_from_card(card_text, parent_card=None):
         if 1.0 <= val <= 5.0:
             rev_score = val
 
-    # テキストに評価がない場合、星アイコンのalt・aria-label・CSS幅から抽出
     if rev_score == 0.0 and parent_card:
         for el in parent_card.find_all(['img', 'span', 'div']):
             attr_str = f"{el.get('alt', '')} {el.get('aria-label', '')}"
@@ -358,7 +371,7 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern, sort_by_impres
     for noise in soup.find_all(['header', 'footer', 'nav', 'aside']):
         noise.decompose()
 
-    kw_tokens = [w for w in re.split(r'[\s ]+', keyword.strip()) if w]
+    kw_tokens = expand_keyword_tokens(keyword)
     strict_items = []
     seen_urls = set()
 
@@ -387,7 +400,6 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern, sort_by_impres
         if is_pr_or_ad_item(raw_href, a, parent, title):
             continue
 
-        # キーワードが含まれない無関係な商品（おすすめ枠のシャツやギフト券等）は厳格に除外
         if kw_tokens and not any(tok in title for tok in kw_tokens):
             continue
 
@@ -414,6 +426,43 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern, sort_by_impres
 
     return final_items
 
+def build_top_items_html(df, portal, keyword):
+    """列ズレ・書き間違いをゼロにするため、Python側で『1. 実際の上位商品の特徴』のHTML表を正確に生成する"""
+    metric_name = "感想数" if portal == "ふるさとチョイス" else "レビュー数"
+    if portal == "ふるさとチョイス":
+        criteria = "ふるさとチョイスの検索結果から感想数が多い順に上位を抽出（PR枠除外）"
+    elif portal == "ふるなび":
+        criteria = "ふるなびの「レビュー件数順」上位を抽出（PR枠除外）"
+    elif portal == "楽天ふるさと納税":
+        criteria = "楽天ふるさと納税の自然検索（おすすめ順）上位を抽出（PR枠除外）"
+    else:
+        criteria = f"{portal}の検索結果（おすすめ順）上位を抽出（PR枠除外）"
+
+    rows_html = []
+    for _, r in df.iterrows():
+        title_esc = html.escape(str(r['商品名']))
+        url_esc = html.escape(str(r['商品URL']), quote=True)
+        score_str = f"{r['レビュー評価']:.1f}" if r['レビュー評価'] > 0 else "—"
+        rows_html.append(
+            f"<tr>"
+            f"<td class='col-rank'>{r['オーガニック順位']}位</td>"
+            f"<td class='col-title'><a href='{url_esc}' target='_blank' rel='noopener noreferrer'>{title_esc}</a></td>"
+            f"<td class='col-num'>{int(r['寄付金額']):,}円</td>"
+            f"<td class='col-num'>{int(r['レビュー数']):,}件</td>"
+            f"<td class='col-num'>{score_str}</td>"
+            f"</tr>"
+        )
+
+    return (
+        f"<h2>1. 実際の上位商品の特徴（全{len(df)}件比較）</h2>\n"
+        f"<div class='rank-note'>📌 抽出基準：{criteria}（キーワード：「{html.escape(keyword)}」）</div>\n"
+        f"<table><thead><tr>"
+        f"<th>順位</th><th>商品名</th><th>寄付額</th><th>{metric_name}</th><th>評価</th>"
+        f"</tr></thead><tbody>\n"
+        + "\n".join(rows_html)
+        + "\n</tbody></table>\n"
+    )
+
 @st.cache_data(ttl=300, show_spinner=False)
 def get_market_real_data(portal, keyword, app_id, access_key):
     items, source_note = [], ""
@@ -421,6 +470,7 @@ def get_market_real_data(portal, keyword, app_id, access_key):
     q = urllib.parse.quote(keyword)
     q_furusato = urllib.parse.quote(f"ふるさと納税 {keyword}")
     is_choice = (portal == "ふるさとチョイス")
+    is_furunavi = (portal == "ふるなび")
 
     # 1. 楽天公式API
     if portal == "楽天ふるさと納税" and app_id:
@@ -466,16 +516,15 @@ def get_market_real_data(portal, keyword, app_id, access_key):
             except Exception as e:
                 debug_logs.append(f"楽天API 例外: {str(e)[:120]}")
 
-    # (検索URL, ベースURL, リンク正規表現, browser描画有無, 待機するCSSセレクタ, 直接アクセス許可)
     portal_configs = {
         "楽天ふるさと納税": (f"https://search.rakuten.co.jp/search/mall/{q_furusato}/", "https://search.rakuten.co.jp/", r'https://item\.rakuten\.co\.jp/[^/]+/[^/]+', 'false', None, True),
         "ふるさとチョイス": (f"https://www.furusato-tax.jp/search?q={q}", "https://www.furusato-tax.jp/", r'/product/detail/\d+/\d+', 'true', 'a[href*="/product/detail/"]', True),
         "さとふる": (f"https://www.satofull.jp/products/list.php?q={q}", "https://www.satofull.jp/", r'/products/detail\.php.*product_id=\d+', 'true', 'a[href*="product_id="]', True),
-        "ふるなび": (f"https://furunavi.jp/Product/Search?keyword={q}", "https://furunavi.jp/", r'product_detail\.aspx.*pid=\d+', 'true', 'a[href*="pid="]', False)
+        "ふるなび": (f"https://furunavi.jp/Product/Search?keyword={q}&order=3", "https://furunavi.jp/", r'product_detail\.aspx.*pid=\d+', 'true', 'a[href*="pid="]', False)
     }
     search_url, base_url, link_pattern, use_browser, wait_selector, allow_direct = portal_configs.get(portal, portal_configs["楽天ふるさと納税"])
 
-    # 2. 直接アクセス（ふるなびはJS描画必須のためスキップ）
+    # 2. 直接アクセス
     if len(items) < 3 and allow_direct:
         try:
             res = requests.get(search_url, headers=BROWSER_HEADERS, timeout=10)
@@ -494,32 +543,40 @@ def get_market_real_data(portal, keyword, app_id, access_key):
 
     # 3. ScrapingAnt
     if len(items) < 3:
-        attempts = [wait_selector, None] if (wait_selector and use_browser == 'true') else [None]
-        for idx, selector in enumerate(attempts, 1):
-            try:
-                params = {
-                    'x-api-key': SCRAPINGANT_API_KEY,
-                    'url': search_url,
-                    'proxy_country': 'JP',
-                    'browser': use_browser
-                }
-                if selector:
-                    params['wait_for_selector'] = selector
+        if not SCRAPINGANT_API_KEY:
+            debug_logs.append("ScrapingAnt: Secretsに SCRAPINGANT_API_KEY が未設定のためスキップしました")
+        else:
+            attempts = [wait_selector, None] if (wait_selector and use_browser == 'true') else [None]
+            for idx, selector in enumerate(attempts, 1):
+                try:
+                    params = {
+                        'x-api-key': SCRAPINGANT_API_KEY,
+                        'url': search_url,
+                        'proxy_country': 'JP',
+                        'browser': use_browser
+                    }
+                    if selector:
+                        params['wait_for_selector'] = selector
 
-                res = requests.get("https://api.scrapingant.com/v2/general", params=params, timeout=35)
-                if res.status_code == 200:
-                    html_txt = safe_decode_response(res)
-                    parsed = parse_portal_html(html_txt, keyword, base_url, link_pattern, sort_by_impressions=is_choice)
-                    if parsed:
-                        items = parsed
-                        source_note = f"{portal} 検索結果ページ直接解析（感想数順）" if is_choice else f"{portal} 検索結果ページ直接解析"
-                        break
+                    res = requests.get("https://api.scrapingant.com/v2/general", params=params, timeout=35)
+                    if res.status_code == 200:
+                        html_txt = safe_decode_response(res)
+                        parsed = parse_portal_html(html_txt, keyword, base_url, link_pattern, sort_by_impressions=is_choice)
+                        if parsed:
+                            items = parsed
+                            if is_choice:
+                                source_note = f"{portal} 検索結果ページ直接解析（感想数順）"
+                            elif is_furunavi:
+                                source_note = f"{portal} 検索結果ページ直接解析（レビュー件数順）"
+                            else:
+                                source_note = f"{portal} 検索結果ページ直接解析"
+                            break
+                        else:
+                            debug_logs.append(f"ScrapingAnt({idx}回目): HTTP 200 / HTMLサイズ={len(html_txt):,}文字 / 抽出商品数=0件")
                     else:
-                        debug_logs.append(f"ScrapingAnt({idx}回目): HTTP 200 / HTMLサイズ={len(html_txt):,}文字 / 抽出商品数=0件")
-                else:
-                    debug_logs.append(f"ScrapingAnt({idx}回目): HTTP {res.status_code} ({res.text[:120]})")
-            except Exception as e:
-                debug_logs.append(f"ScrapingAnt({idx}回目) 例外: {str(e)[:120]}")
+                        debug_logs.append(f"ScrapingAnt({idx}回目): HTTP {res.status_code} ({res.text[:120]})")
+                except Exception as e:
+                    debug_logs.append(f"ScrapingAnt({idx}回目) 例外: {str(e)[:120]}")
 
     # 4. 評価が0.0の商品があれば詳細ページから並列補完
     if items:
@@ -551,7 +608,7 @@ def get_candidate_models(api_key, deep_mode=False):
 
 def clean_ai_html(raw_text):
     text = re.sub(r"```[a-zA-Z]*", "", raw_text).replace("```", "")
-    matches = list(re.finditer(r"<h2[^>]*>\s*1[\.．]", text, re.IGNORECASE))
+    matches = list(re.finditer(r"<h2[^>]*>\s*2[\.．]", text, re.IGNORECASE))
     if matches:
         text = text[matches[-1].start():]
     else:
@@ -588,8 +645,16 @@ if uploaded_files:
         except Exception:
             st.warning(f"⚠️ {file.name} は破損しているか未対応の形式です。")
 
-# --- 分析実行ボタン ---
-if st.button("🚀 API実データ取得＆AI分析を開始する", type="primary", use_container_width=True):
+# --- 実行＆キャッシュクリアボタン ---
+col_run, col_clear = st.columns([4, 1])
+with col_run:
+    run_clicked = st.button("🚀 API実データ取得＆AI分析を開始する", type="primary", use_container_width=True)
+with col_clear:
+    if st.button("🔄 キャッシュ消去", help="過去5分間の取得キャッシュを消去して最新データを再取得します", use_container_width=True):
+        st.cache_data.clear()
+        st.toast("キャッシュをクリアしました！", icon="✅")
+
+if run_clicked:
     if not active_api_key:
         st.error("🚨 Gemini APIキーが設定されていません。StreamlitのSecrets設定（GEMINI_API_KEY）を確認してください。")
         st.stop()
@@ -607,11 +672,11 @@ if st.button("🚀 API実データ取得＆AI分析を開始する", type="prima
                 st.write(f"**対象URL:** {fallback_search_url}")
                 for log in debug_logs:
                     st.code(log, language="text")
-                st.caption("※ HTTP 403 / 429 が出ている場合はScrapingAntのクレジット切れまたはサイト側のブロック、HTTP 200で抽出商品数0件の場合はHTML構造の変更が原因です。")
+                st.caption("※ HTTP 403 / 429 はScrapingAntのクレジット切れやブロック、SCRAPINGANT_API_KEY未設定の場合はStreamlitのSecretsに登録してください。")
             st.stop()
 
-        improvement_img = get_improvement_image_url(search_keyword)
         df = pd.DataFrame(items)
+        top_section_html = build_top_items_html(df, portal_name, search_keyword)
         metric_name = "感想数" if portal_name == "ふるさとチョイス" else "レビュー数"
         real_data_text = f"【データ取得元: {data_source}】\n" + "\n".join([
             f"順位:{r['オーガニック順位']}位, 商品名:{r['商品名']}, 文字数:{r['商品名文字数']}文字, 価格:{r['寄付金額']}円, {metric_name}:{r['レビュー数']}件, 評価:{r['レビュー評価']}, URL:{r['商品URL']}"
@@ -624,22 +689,21 @@ if st.button("🚀 API実データ取得＆AI分析を開始する", type="prima
         img_inst = "ユーザーから実際の返礼品画像がアップロードされています。画像を直接視覚的に分析し、デザインの改善点を指摘してください。"
         img_sec = "アップロードされた画像の色合い・構図・文字サイズ・余白・シズル感を直接評価し、デザイナーがそのまま使えるように【POINT 1】〜【POINT 8】の形式で超具体的に修正指示を出力してください。"
     else:
-        img_inst = "画像はアップロードされていません。一般的な特産品に最適なビジュアル修正案を作成してください。"
-        img_sec = f"<img src='{improvement_img}' style='border-radius:12px; width:100%; max-width:400px; margin-bottom:15px;'> を表示し、サムネイル画像に入れるべき文字・バッジ・構図・配色を【POINT 1】〜【POINT 8】の形式で具体的に指導してください。"
+        img_inst = "画像はアップロードされていません。ダミー画像タグ（<img>）は一切出力せず、テキストのみで具体的なサムネイル構成案を作成してください。"
+        img_sec = "サムネイル画像に入れるべきキャッチコピー・バッジ・構図・配色・余白の取り方を、デザイナーへそのまま発注できるレベルで【POINT 1】〜【POINT 8】の形式で具体的に指導してください（<img>タグは出力禁止）。"
 
-    rank_note = "（感想が多い順にランキング化）" if portal_name == "ふるさとチョイス" else ""
     combined_prompt = f"""あなたは「ふるさと納税およびEコマース」の最高峰クリエイティブディレクター＆SEOアナリストです。
-ポータルサイト「{portal_name}」におけるキーワード「{search_keyword}」の市場動向（PR広告枠を除外した純粋な自然検索の上位データ{rank_note}）を分析し、クライアントへそのまま提出できるプロ品質のHTMLレポートを出力してください。
+ポータルサイト「{portal_name}」におけるキーワード「{search_keyword}」の市場動向を分析し、クライアントへそのまま提出できるプロ品質のHTMLレポートを出力してください。
 
 {img_inst}
 
-以下の「取得した競合データ（全{len(df)}件）」を必ずすべて表に含めて分析してください。
+※「1. 実際の上位商品の特徴（比較表）」はシステム側で自動生成して先頭に結合するため、あなたは必ず <h2>2. 成功パターン から出力を開始してください。
+
+以下の「取得した競合データ（全{len(df)}件）」を根拠として分析してください。
 {real_data_text}
 
-<h2>1. 実際の上位商品の特徴（全{len(df)}件比較）</h2>
-（順位、商品名(上記データのURLを使ったリンク付き)、寄付額、{metric_name}、評価、強み・特徴のHTMLテーブル）※必ず全件記載
 <h2>2. 成功パターン（上位の共通点・キーワード戦略・{metric_name}獲得要因）</h2>
-（最低5つ以上の具体的な成功法則を、根拠となる数字やキーワードを交えて詳細に解説）
+（最低5つ以上の具体的な成功法則を、上記データの具体的な商品名・金額・{metric_name}・キーワードを交えて詳細に解説）
 <h2>3. NG施策（クリック率・CVRを下げる避けるべきこと）</h2>
 （最低5つ以上のやりがちな失敗例と、それがなぜ寄附者に選ばれないのかを具体的に指摘）
 <h2>4. 【重要】画像ビジュアル詳細診断＆改善クリエイティブ指示書</h2>
@@ -651,16 +715,15 @@ if st.button("🚀 API実データ取得＆AI分析を開始する", type="prima
 <h2>7. 【指定返礼品の特別診断】</h2>（※対象URL情報がある場合のみ、現在のタイトルと説明文の課題点とBefore/After改善案を詳細に記載。URLがない場合は「対象URLの指定なし」と1行のみ記載）
 
 【厳守事項】
-・英語のメモ、思考プロセス、挨拶、前置きは一切書かず、必ず <h2>1. 実際の上位商品の特徴 から直接出力すること。
-・すべての表（<table>）の <th> タグには style='white-space: nowrap;' を付与すること。
+・英語のメモ、思考プロセス、挨拶、前置きは一切書かず、必ず <h2>2. 成功パターン から直接出力すること。
 ・重要なキーワードは <mark>キーワード</mark> で強調すること（**などのマークダウン記号は使用禁止）。
-・商品名は必ず <a href='商品URL' target='_blank' rel='noopener noreferrer'>商品名</a> でリンク化すること。
 {target_info_text}"""
 
     st.divider()
     stream_status = st.empty()
     stream_box = st.empty()
     stream_status.info("✍️ AIが市場データと画像を分析し、レポートをリアルタイム執筆中...")
+    stream_box.markdown(f'<div class="report-card">{top_section_html}</div>', unsafe_allow_html=True)
 
     genai.configure(api_key=active_api_key)
     deep_mode = "徹底ディープ" in analysis_mode
@@ -684,8 +747,8 @@ if st.button("🚀 API実データ取得＆AI分析を開始する", type="prima
                             chunk_text += part.text
                 if chunk_text:
                     accumulated += chunk_text
-                    if re.search(r"<h2[^>]*>\s*1[\.．]", accumulated, re.IGNORECASE):
-                        stream_box.markdown(f'<div class="report-card">{clean_ai_html(accumulated)}</div>', unsafe_allow_html=True)
+                    if re.search(r"<h2[^>]*>\s*2[\.．]", accumulated, re.IGNORECASE):
+                        stream_box.markdown(f'<div class="report-card">{top_section_html}{clean_ai_html(accumulated)}</div>', unsafe_allow_html=True)
             if accumulated:
                 report_html = accumulated
                 used_model = model_name
@@ -706,12 +769,12 @@ if st.button("🚀 API実データ取得＆AI分析を開始する", type="prima
         st.error(f"🚨 APIエラーが発生しました。\n詳細: {last_error}")
         st.stop()
 
-    report_text = clean_ai_html(report_html)
+    full_report_text = top_section_html + "\n" + clean_ai_html(report_html)
 
     st.session_state["analysis_result"] = {
         "portal": portal_name,
         "keyword": search_keyword,
-        "report_text": report_text,
+        "report_text": full_report_text,
         "df": df,
         "data_source": data_source,
         "used_model": used_model,
