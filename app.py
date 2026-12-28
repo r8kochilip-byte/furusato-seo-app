@@ -11,7 +11,7 @@ import requests
 import google.generativeai as genai
 from PIL import Image
 
-st.set_page_config(page_title="ふるさと納税SEO分析システム", page_icon="🔍", layout="centered")
+st.set_page_config(page_title="ふるさと納税 返礼品企画・改善サポート", page_icon="🔍", layout="centered")
 
 # --- APIキー・連携URL設定（すべてSecretsから安全に読み込み） ---
 active_api_key = st.secrets.get("GEMINI_API_KEY", "").strip()
@@ -51,10 +51,16 @@ st.markdown("""
         background-size: cover; background-position: center; background-attachment: fixed; color: #2c3e50;
     }
     .hero-card {
-        background: #ffffff; border-radius: 18px; padding: 24px; box-shadow: 0 10px 30px rgba(184, 46, 62, 0.12); margin-bottom: 25px; border: 2px solid #f7d5cd; border-top: 6px solid #b82e3e;
+        background: #ffffff; border-radius: 18px; padding: 24px; box-shadow: 0 10px 30px rgba(184, 46, 62, 0.12); margin-bottom: 18px; border: 2px solid #f7d5cd; border-top: 6px solid #b82e3e;
     }
-    .hero-title { font-size: 26px !important; font-weight: 700; color: #b82e3e; margin-bottom: 8px; }
+    .hero-title { font-size: 25px !important; font-weight: 700; color: #b82e3e; margin-bottom: 8px; }
     .hero-subtitle { font-size: 14px; color: #5a4b4e; line-height: 1.75; font-weight: 500; }
+    .step-badge {
+        display: inline-block; background: #b82e3e; color: #ffffff; font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 12px; margin-right: 6px;
+    }
+    .guide-box {
+        background: #fff9fa; border: 1px solid #f0d5d8; border-radius: 10px; padding: 14px 16px; font-size: 14px; color: #2c3e50; line-height: 1.8;
+    }
     label, .stSelectbox label, .stTextInput label, .stRadio > label, div[data-testid="stFileUploader"] label {
         color: #b82e3e !important; font-weight: 700 !important; font-size: 16px !important;
     }
@@ -63,6 +69,19 @@ st.markdown("""
         background-color: #ffffff !important; border: 1.5px solid #e6b8be !important; border-radius: 10px !important; padding: 10px 16px !important; box-shadow: 0 2px 6px rgba(184, 46, 62, 0.08) !important;
     }
     div[role="radiogroup"] > label p { color: #2c3e50 !important; font-weight: 700 !important; font-size: 15px !important; }
+
+    /* エクスパンダー（折りたたみ枠）の視認性確保 */
+    div[data-testid="stExpander"] {
+        background-color: #ffffff !important;
+        border: 1.5px solid #e6b8be !important;
+        border-radius: 12px !important;
+        margin-bottom: 14px !important;
+    }
+    div[data-testid="stExpander"] summary p {
+        color: #b82e3e !important;
+        font-weight: 700 !important;
+        font-size: 15px !important;
+    }
 
     /* プライマリボタン（分析開始） */
     div.stButton > button[kind="primary"] {
@@ -145,14 +164,27 @@ st.markdown("""
     mark { background-color: #fff3cd; padding: 2px 6px; border-radius: 4px; color: #856404; font-weight: bold; }
 </style>
 <div class="hero-card">
-    <div class="hero-title">🔍 ふるさと納税SEO分析システム</div>
+    <div class="hero-title">🔍 ふるさと納税 返礼品企画・改善サポート</div>
     <div class="hero-subtitle">
-        主要ポータルサイトの上位返礼品データをもとに、総務省の募集適正基準に配慮した改善レポートをAIが自動作成します。<br>
-        返礼品の企画（容量・定期便・発送時期）や、地域の事業者様へそのまま共有できる分かりやすい改善案も出力可能です。<br>
-        改善したい返礼品のURLや画像、想定寄付額を登録すれば、現状を踏まえたより精度の高い個別診断も行えます。
+        主要ポータルサイトで人気を集めている返礼品（レビュー数・感想数上位）を自動で調査し、<b>総務省の募集適正基準に配慮した改善レポート</b>を作成します。<br>
+        庁内での新返礼品企画や、地域の事業者様への分かりやすいアドバイス資料としてそのままご活用いただけます。
     </div>
 </div>
 """, unsafe_allow_html=True)
+
+# --- はじめての方へ（かんたん使い方ガイド） ---
+with st.expander("📖 はじめての方へ（かんたん3ステップの使い方）", expanded=False):
+    st.markdown("""
+    <div class="guide-box">
+        <p><span class="step-badge">STEP 1</span><b>サイトと品目を選ぶ</b><br>
+        調査したいポータルサイト（楽天・ふるさとチョイス・さとふる・ふるなび）を選び、調べたい品目名（例：米、うなぎ、みかん）を入力します。</p>
+        <p><span class="step-badge">STEP 2</span><b>分析ボタンを押す（約30秒）</b><br>
+        下の赤いボタンを押すだけで、人気上位5件のデータと改善レポートが自動で作成されます。<br>
+        ※特定の返礼品を診断したい場合や、想定寄付額が決まっている場合は「任意項目」も入力できます。</p>
+        <p><span class="step-badge">STEP 3</span><b>資料として保存・共有する</b><br>
+        作成されたレポートは「HTMLで保存（印刷・PDF化用）」から保存して庁内会議や事業者様への説明資料にそのままお使いいただけます。</p>
+    </div>
+    """, unsafe_allow_html=True)
 
 def safe_int(val, default=0):
     try:
@@ -417,7 +449,7 @@ def extract_metrics_from_card(card_text, parent_card=None):
 
     return price, rev_count, rev_score
 
-def parse_portal_html(html_text, keyword, base_url, link_pattern, sort_by_count=False):
+def parse_portal_html(html_text, keyword, base_url, link_pattern, sort_by_count=True):
     soup = BeautifulSoup(html_text, 'html.parser')
 
     for noise in soup.find_all(['header', 'footer', 'nav', 'aside']):
@@ -427,7 +459,6 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern, sort_by_count=
     strict_items = []
     seen_urls = set()
 
-    # レビュー数・感想数でランキング化する場合は多め（最大20件）に取得してから並べ替える
     collect_limit = 20 if sort_by_count else 5
 
     for a in soup.find_all('a', href=re.compile(link_pattern, re.IGNORECASE)):
@@ -482,14 +513,7 @@ def parse_portal_html(html_text, keyword, base_url, link_pattern, sort_by_count=
 def build_top_items_html(df, portal, keyword):
     """列ズレ・書き間違いをゼロにするため、Python側で『1. 実際の上位商品の特徴』のHTML表を正確に生成する"""
     metric_name = "感想数" if portal == "ふるさとチョイス" else "レビュー数"
-    if portal == "ふるさとチョイス":
-        criteria = "ふるさとチョイスの検索結果から感想数が多い順に上位を抽出（PR枠除外）"
-    elif portal == "ふるなび":
-        criteria = "ふるなびの検索結果からレビュー数が多い順に上位を抽出（PR枠除外）"
-    elif portal == "楽天ふるさと納税":
-        criteria = "楽天ふるさと納税の自然検索（おすすめ順）上位を抽出（PR枠除外）"
-    else:
-        criteria = f"{portal}の検索結果（おすすめ順）上位を抽出（PR枠除外）"
+    criteria = f"{portal}の検索結果から{metric_name}が多い順に上位を抽出（広告枠を除く）"
 
     rows_html = []
     for _, r in df.iterrows():
@@ -507,10 +531,10 @@ def build_top_items_html(df, portal, keyword):
         )
 
     return (
-        f"<h2>1. 実際の上位商品の特徴（全{len(df)}件比較）</h2>\n"
-        f"<div class='rank-note'>📌 抽出基準：{criteria}（キーワード：「{html.escape(keyword)}」）</div>\n"
+        f"<h2>1. 人気の返礼品一覧（上位{len(df)}件）</h2>\n"
+        f"<div class='rank-note'>📌 抽出基準：{criteria}（品目：「{html.escape(keyword)}」）</div>\n"
         f"<table><thead><tr>"
-        f"<th>順位</th><th>商品名</th><th>寄付額</th><th>{metric_name}</th><th>評価</th>"
+        f"<th>順位</th><th>返礼品名</th><th>寄付額</th><th>{metric_name}</th><th>評価</th>"
         f"</tr></thead><tbody>\n"
         + "\n".join(rows_html)
         + "\n</tbody></table>\n"
@@ -523,17 +547,16 @@ def get_market_real_data(portal, keyword, app_id, access_key):
     q = urllib.parse.quote(keyword)
     q_furusato = urllib.parse.quote(f"ふるさと納税 {keyword}")
     is_choice = (portal == "ふるさとチョイス")
-    is_furunavi = (portal == "ふるなび")
-    sort_by_count = (is_choice or is_furunavi)
+    count_label = "感想数順" if is_choice else "レビュー数順"
 
-    # 1. 楽天公式API
+    # 1. 楽天公式API（レビュー件数が多い順）
     if portal == "楽天ふるさと納税" and app_id:
         api_attempts = [
-            ("https://app.rakuten.co.jp/services/api/IchibaItem/Search/20220601", {"applicationId": app_id, "keyword": f"ふるさと納税 {keyword}", "hits": 10, "sort": "standard"}, {})
+            ("https://app.rakuten.co.jp/services/api/IchibaItem/Search/20220601", {"applicationId": app_id, "keyword": f"ふるさと納税 {keyword}", "hits": 20, "sort": "-reviewCount"}, {})
         ]
         if access_key:
             api_attempts.append(
-                ("https://openapi.rakuten.co.jp/ichibams/api/IchibaItem/Search/20220601", {"applicationId": app_id, "accessKey": access_key, "keyword": f"ふるさと納税 {keyword}", "hits": 10, "sort": "standard"}, {"Authorization": f"Bearer {access_key}"})
+                ("https://openapi.rakuten.co.jp/ichibams/api/IchibaItem/Search/20220601", {"applicationId": app_id, "accessKey": access_key, "keyword": f"ふるさと納税 {keyword}", "hits": 20, "sort": "-reviewCount"}, {"Authorization": f"Bearer {access_key}"})
             )
         for ep, params, headers in api_attempts:
             if items:
@@ -542,7 +565,7 @@ def get_market_real_data(portal, keyword, app_id, access_key):
                 res = requests.get(ep, params=params, headers=headers, timeout=8)
                 if res.status_code == 200:
                     data = res.json()
-                    rank = 1
+                    raw_api_items = []
                     for item_data in data.get("Items", []):
                         item = item_data.get("Item", item_data)
                         t = str(item.get("itemName", "")).strip()
@@ -551,18 +574,19 @@ def get_market_real_data(portal, keyword, app_id, access_key):
                             continue
                         if is_pr_or_ad_item(u, None, None, t):
                             continue
-                        items.append({
-                            'オーガニック順位': rank, '商品名': t[:120], '商品名文字数': len(t),
+                        raw_api_items.append({
+                            'オーガニック順位': 0, '商品名': t[:120], '商品名文字数': len(t),
                             '寄付金額': safe_int(item.get("itemPrice"), 10000),
                             'レビュー数': safe_int(item.get("reviewCount"), 0),
                             'レビュー評価': safe_float(item.get("reviewAverage"), 0.0),
                             '商品URL': u
                         })
-                        rank += 1
-                        if rank > 5:
-                            break
+                    raw_api_items.sort(key=lambda x: x['レビュー数'], reverse=True)
+                    items = raw_api_items[:5]
+                    for idx, it in enumerate(items, 1):
+                        it['オーガニック順位'] = idx
                     if items:
-                        source_note = "楽天公式API（自然検索上位）"
+                        source_note = "楽天公式データ（レビュー数順）"
                     else:
                         debug_logs.append("楽天API: HTTP 200 だが該当商品0件")
                 else:
@@ -571,7 +595,7 @@ def get_market_real_data(portal, keyword, app_id, access_key):
                 debug_logs.append(f"楽天API 例外: {str(e)[:120]}")
 
     portal_configs = {
-        "楽天ふるさと納税": (f"https://search.rakuten.co.jp/search/mall/{q_furusato}/", "https://search.rakuten.co.jp/", r'https://item\.rakuten\.co\.jp/[^/]+/[^/]+', 'false', None, True),
+        "楽天ふるさと納税": (f"https://search.rakuten.co.jp/search/mall/{q_furusato}/?s=5", "https://search.rakuten.co.jp/", r'https://item\.rakuten\.co\.jp/[^/]+/[^/]+', 'false', None, True),
         "ふるさとチョイス": (f"https://www.furusato-tax.jp/search?q={q}", "https://www.furusato-tax.jp/", r'/product/detail/\d+/\d+', 'true', 'a[href*="/product/detail/"]', True),
         "さとふる": (f"https://www.satofull.jp/products/list.php?q={q}", "https://www.satofull.jp/", r'/products/detail\.php.*product_id=\d+', 'true', 'a[href*="product_id="]', True),
         "ふるなび": (f"https://furunavi.jp/Product/Search?keyword={q}&order=3", "https://furunavi.jp/", r'product_detail\.aspx.*pid=\d+', 'true', 'a[href*="pid="]', False)
@@ -584,10 +608,10 @@ def get_market_real_data(portal, keyword, app_id, access_key):
             res = requests.get(search_url, headers=BROWSER_HEADERS, timeout=10)
             if res.status_code == 200:
                 html_txt = safe_decode_response(res)
-                parsed = parse_portal_html(html_txt, keyword, base_url, link_pattern, sort_by_count=sort_by_count)
+                parsed = parse_portal_html(html_txt, keyword, base_url, link_pattern, sort_by_count=True)
                 if len(parsed) >= 3:
                     items = parsed
-                    source_note = f"{portal} 検索ページ直接解析（感想数順・高速取得）" if is_choice else f"{portal} 検索ページ直接解析（高速取得）"
+                    source_note = f"{portal}（{count_label}）"
                 else:
                     debug_logs.append(f"直接アクセス: HTTP 200 / HTMLサイズ={len(html_txt):,}文字 / 抽出商品数={len(parsed)}件")
             else:
@@ -615,15 +639,10 @@ def get_market_real_data(portal, keyword, app_id, access_key):
                     res = requests.get("https://api.scrapingant.com/v2/general", params=params, timeout=35)
                     if res.status_code == 200:
                         html_txt = safe_decode_response(res)
-                        parsed = parse_portal_html(html_txt, keyword, base_url, link_pattern, sort_by_count=sort_by_count)
+                        parsed = parse_portal_html(html_txt, keyword, base_url, link_pattern, sort_by_count=True)
                         if parsed:
                             items = parsed
-                            if is_choice:
-                                source_note = f"{portal} 検索結果ページ直接解析（感想数順）"
-                            elif is_furunavi:
-                                source_note = f"{portal} 検索結果ページ直接解析（レビュー数順）"
-                            else:
-                                source_note = f"{portal} 検索結果ページ直接解析"
+                            source_note = f"{portal}（{count_label}）"
                             break
                         else:
                             debug_logs.append(f"ScrapingAnt({idx}回目): HTTP 200 / HTMLサイズ={len(html_txt):,}文字 / 抽出商品数=0件")
@@ -671,23 +690,28 @@ def clean_ai_html(raw_text):
             text = text[m.start():]
     return "\n".join([line.strip() for line in text.split('\n') if line.strip() != ""])
 
-# --- 入力エリア ---
-portal_name = st.selectbox("1. 対象ポータルサイトを選択", ["楽天ふるさと納税", "ふるさとチョイス", "さとふる", "ふるなび"])
-search_keyword = st.text_input("2. 分析したいキーワードを入力", value="米", placeholder="例：米、ハンバーグ、シャインマスカット、うなぎ")
-planned_spec = st.text_input("3. 自自治体の想定寄付額・内容量（任意）", value="", placeholder="例：15,000円 / 5kg、20,000円 / 定期便3回 など")
-target_url = st.text_input("4. 改善したい特定の返礼品URLを入力（任意）", value="", placeholder="https://...")
-uploaded_files = st.file_uploader("5. 診断したい返礼品画像をアップロード（任意・最大10枚まで）", type=["jpg", "jpeg", "png"], accept_multiple_files=True)
+# --- 基本入力エリア（必須の2項目だけを表示して迷わせない） ---
+portal_name = st.selectbox("1. 調査したいポータルサイトを選ぶ（必須）", ["楽天ふるさと納税", "ふるさとチョイス", "さとふる", "ふるなび"])
+search_keyword = st.text_input("2. 調べたい返礼品の品目・キーワードを入力（必須）", value="米", placeholder="例：米、ハンバーグ、シャインマスカット、うなぎ")
+
+# --- 詳細診断エリア（任意項目は折りたたみに収納） ---
+with st.expander("➕ さらに詳しく診断したい場合（任意：想定寄付額・個別URL・写真診断）", expanded=False):
+    st.caption("※すべて空欄のままでも分析できます。条件を入れると、より自自治体の実情に合った提案になります。")
+    planned_spec = st.text_input("・自自治体の想定寄付額・内容量", value="", placeholder="例：15,000円 / 5kg、20,000円 / 定期便3回 など")
+    target_url = st.text_input("・改善したい既存の返礼品ページURL", value="", placeholder="https://...")
+    uploaded_files = st.file_uploader("・診断したい返礼品の写真（最大10枚まで）", type=["jpg", "jpeg", "png"], accept_multiple_files=True)
+
 analysis_mode = st.radio(
-    "6. AI分析モードを選択",
+    "3. レポートの詳しさを選ぶ",
     [
-        "⚡ 標準スピード分析（目安：約20〜40秒）",
-        "🧠 徹底ディープ分析（目安：約1〜2分）"
+        "⚡ 標準モード（普段の調査向け・約20〜40秒）",
+        "🧠 じっくり詳細モード（会議資料・新規企画向け・約1〜2分）"
     ]
 )
 
 uploaded_images = []
 if uploaded_files:
-    st.markdown("<b style='color:#b82e3e;'>📷 アップロードされた診断対象画像:</b>", unsafe_allow_html=True)
+    st.markdown("<b style='color:#b82e3e;'>📷 登録された診断用の写真:</b>", unsafe_allow_html=True)
     cols = st.columns(min(len(uploaded_files), 5))
     for idx, file in enumerate(uploaded_files[:10]):
         try:
@@ -696,25 +720,25 @@ if uploaded_files:
             img = Image.open(file)
             uploaded_images.append(img)
             with cols[idx % 5]:
-                st.image(img, caption=f"画像 {idx+1}", use_container_width=True)
+                st.image(img, caption=f"写真 {idx+1}", use_container_width=True)
         except Exception:
             st.warning(f"⚠️ {file.name} は破損しているか未対応の形式です。")
 
-# --- 実行＆キャッシュクリアボタン（改行崩れしない比率に調整） ---
+# --- 実行＆最新データ更新ボタン ---
 col_run, col_clear = st.columns([3.2, 1.3])
 with col_run:
-    run_clicked = st.button("🚀 API実データ取得＆AI分析を開始する", type="primary", use_container_width=True)
+    run_clicked = st.button("🔍 人気返礼品の傾向を分析する", type="primary", use_container_width=True)
 with col_clear:
-    if st.button("🔄 キャッシュ消去", help="過去5分間の取得キャッシュを消去して最新データを再取得します", use_container_width=True):
+    if st.button("🔄 最新データに更新", help="一時保存データを消去し、ポータルサイトから最新の情報を再取得します", use_container_width=True):
         st.cache_data.clear()
-        st.toast("キャッシュをクリアしました！", icon="✅")
+        st.toast("最新データを再取得できる状態にしました！", icon="✅")
 
 if run_clicked:
     if not active_api_key:
-        st.error("🚨 Gemini APIキーが設定されていません。StreamlitのSecrets設定（GEMINI_API_KEY）を確認してください。")
+        st.error("🚨 システム設定（GEMINI_API_KEY）が未登録です。管理者にお問い合わせください。")
         st.stop()
 
-    with st.spinner(f"1/2 {portal_name} の市場データとURL情報を同時解析中..."):
+    with st.spinner(f"1/2 {portal_name} から人気の返礼品データを取得しています..."):
         with ThreadPoolExecutor(max_workers=2) as executor:
             f_market = executor.submit(get_market_real_data, portal_name, search_keyword, RAKUTEN_APP_ID, RAKUTEN_ACCESS_KEY)
             f_target = executor.submit(scrape_target_page, target_url.strip())
@@ -722,12 +746,11 @@ if run_clicked:
             target_data = f_target.result()
 
         if not items:
-            st.error(f"🚨 {portal_name} から「{search_keyword}」の実データを取得できませんでした（ダミーデータによる誤分析を防ぐため処理を停止しました）。")
-            with st.expander("🔍 取得失敗の原因（診断ログ）を見る", expanded=True):
+            st.error(f"🚨 {portal_name} から「{search_keyword}」のデータを取得できませんでした。時間をおいて再度お試しいただくか、別のキーワードでお試しください。")
+            with st.expander("🔍 管理者向け：取得エラーの詳細を見る", expanded=False):
                 st.write(f"**対象URL:** {fallback_search_url}")
                 for log in debug_logs:
                     st.code(log, language="text")
-                st.caption("※ HTTP 403 / 429 はScrapingAntのクレジット切れやブロック、SCRAPINGANT_API_KEY未設定の場合はStreamlitのSecretsに登録してください。")
             st.stop()
 
         df = pd.DataFrame(items)
@@ -753,7 +776,7 @@ if run_clicked:
 
 {img_inst}
 
-※「1. 実際の上位商品の特徴（比較表）」はシステム側で自動生成して先頭に結合するため、あなたは必ず <h2>2. 返礼品企画のヒントと上位の共通点 から出力を開始してください。
+※「1. 人気の返礼品一覧」はシステム側で自動生成して先頭に結合するため、あなたは必ず <h2>2. 返礼品企画のヒントと上位の共通点 から出力を開始してください。
 
 以下の「取得した競合データ（全{len(df)}件）」を根拠として分析してください。
 {real_data_text}
@@ -784,11 +807,11 @@ if run_clicked:
     st.divider()
     stream_status = st.empty()
     stream_box = st.empty()
-    stream_status.info("✍️ AIが市場データと画像を分析し、レポートをリアルタイム執筆中...")
+    stream_status.info("✍️ 人気返礼品の傾向を分析し、レポートを作成しています...")
     stream_box.markdown(f'<div class="report-card">{top_section_html}</div>', unsafe_allow_html=True)
 
     genai.configure(api_key=active_api_key)
-    deep_mode = "徹底ディープ" in analysis_mode
+    deep_mode = "じっくり詳細" in analysis_mode
     req_timeout = 90 if deep_mode else 45
     prompt_parts = [combined_prompt] + (uploaded_images if uploaded_images else [])
     report_html, last_error, used_model = "", "", ""
@@ -828,7 +851,7 @@ if run_clicked:
     stream_box.empty()
 
     if not report_html:
-        st.error(f"🚨 APIエラーが発生しました。\n詳細: {last_error}")
+        st.error(f"🚨 レポート作成中にエラーが発生しました。少し時間をおいて再度お試しください。\n詳細: {last_error}")
         st.stop()
 
     full_report_text = top_section_html + "\n" + clean_ai_html(report_html)
@@ -849,10 +872,10 @@ if "analysis_result" in st.session_state:
     df = res_obj["df"]
     report_text = res_obj["report_text"]
     kw = res_obj["keyword"]
-    rev_label = "競合の平均感想数" if res_obj["portal"] == "ふるさとチョイス" else "競合の平均レビュー数"
+    rev_label = "上位の平均感想数" if res_obj["portal"] == "ふるさとチョイス" else "上位の平均レビュー数"
 
     st.divider()
-    st.markdown(f"<div style='font-size:13px; color:#5a4b4e; margin-bottom:8px;'>📡 データ取得元: <b>{res_obj['data_source']}</b> ／ 使用AIモデル: <b>{res_obj['used_model']}</b></div>", unsafe_allow_html=True)
+    st.markdown(f"<div style='font-size:13px; color:#5a4b4e; margin-bottom:8px;'>📊 調査対象: <b>{res_obj['data_source']}</b>（品目：<b>{html.escape(kw)}</b>）</div>", unsafe_allow_html=True)
 
     avg_price = safe_int(df['寄付金額'].mean(), 0) if not df.empty else 0
     avg_len = safe_int(df['商品名文字数'].mean(), 0) if not df.empty else 0
@@ -860,19 +883,28 @@ if "analysis_result" in st.session_state:
 
     m1, m2, m3 = st.columns(3)
     with m1:
-        st.markdown(f"<div class='metric-box'><div class='metric-label'>競合の平均寄付額</div><div class='metric-val'>¥{avg_price:,}</div></div>", unsafe_allow_html=True)
+        st.markdown(f"<div class='metric-box'><div class='metric-label'>上位の平均寄付額</div><div class='metric-val'>¥{avg_price:,}</div></div>", unsafe_allow_html=True)
     with m2:
-        st.markdown(f"<div class='metric-box'><div class='metric-label'>競合の平均文字数</div><div class='metric-val'>{avg_len} 文字</div></div>", unsafe_allow_html=True)
+        st.markdown(f"<div class='metric-box'><div class='metric-label'>上位の平均タイトル文字数</div><div class='metric-val'>{avg_len} 文字</div></div>", unsafe_allow_html=True)
     with m3:
         st.markdown(f"<div class='metric-box'><div class='metric-label'>{rev_label}</div><div class='metric-val'>{avg_rev:,} 件</div></div>", unsafe_allow_html=True)
 
     st.write("")
 
-    # --- Googleドキュメント作成ボタン（裏側でスプレッドシートにも連携） ---
+    # --- ローカル保存ボタン（庁内PCでも確実に使えるため最上部に配置） ---
+    dl1, dl2 = st.columns(2)
+    now_tag = datetime.datetime.now().strftime('%Y%m%d_%H%M')
+    with dl1:
+        full_html_doc = f"<html><head><meta charset='utf-8'><title>{kw}_ふるさと納税分析レポート</title></head><body style='font-family:sans-serif; padding:24px; line-height:1.8;'>{report_text}</body></html>"
+        st.download_button("📥 レポートを保存（印刷・PDF化用）", data=full_html_doc.encode('utf-8'), file_name=f"ふるさと納税分析レポート_{kw}_{now_tag}.html", mime="text/html", use_container_width=True)
+    with dl2:
+        st.download_button("📥 上位データ一覧をExcel用CSVで保存", data=df.to_csv(index=False).encode('utf-8-sig'), file_name=f"上位データ_{kw}_{now_tag}.csv", mime="text/csv", use_container_width=True)
+
+    # --- Googleドキュメント作成ボタン（利用可能な環境向け） ---
     if res_obj.get("doc_url"):
-        st.link_button("📄 生成されたGoogleドキュメントを開く", res_obj["doc_url"], use_container_width=True)
+        st.link_button("📄 作成したGoogleドキュメントを開く", res_obj["doc_url"], use_container_width=True)
     else:
-        if st.button("📄 このレポートをGoogleドキュメントに出力する", use_container_width=True):
+        if st.button("📄 Googleドキュメントに出力する（利用可能な環境向け）", use_container_width=True):
             with st.spinner("Googleドキュメントを生成中..."):
                 payload = {
                     "portal": res_obj["portal"],
@@ -886,21 +918,12 @@ if "analysis_result" in st.session_state:
                         st.session_state["analysis_result"]["doc_url"] = g_res.get("docUrl")
                         st.rerun()
                     else:
-                        st.warning("⚠️ Googleドキュメントの生成に失敗しました。下のHTML保存ボタンをご利用ください。")
+                        st.warning("⚠️ Googleドキュメントの生成に失敗しました。上の「レポートを保存」ボタンをご利用ください。")
                 except Exception:
-                    st.warning("⚠️ Google連携がタイムアウトしました。下のHTML保存ボタンをご利用ください。")
-
-    # --- ローカル保存ボタン ---
-    dl1, dl2 = st.columns(2)
-    now_tag = datetime.datetime.now().strftime('%Y%m%d_%H%M')
-    with dl1:
-        full_html_doc = f"<html><head><meta charset='utf-8'><title>{kw}_ふるさと納税分析レポート</title></head><body style='font-family:sans-serif; padding:24px; line-height:1.8;'>{report_text}</body></html>"
-        st.download_button("📥 レポートをHTMLで保存（印刷・PDF化用）", data=full_html_doc.encode('utf-8'), file_name=f"ふるさと納税分析レポート_{kw}_{now_tag}.html", mime="text/html", use_container_width=True)
-    with dl2:
-        st.download_button("📥 競合データをCSVで保存", data=df.to_csv(index=False).encode('utf-8-sig'), file_name=f"競合データ_{kw}_{now_tag}.csv", mime="text/csv", use_container_width=True)
+                    st.warning("⚠️ ネットワーク制限等によりGoogle連携が利用できません。上の「レポートを保存」ボタンをご利用ください。")
 
     # --- タブ表示 ---
-    tab1, tab2 = st.tabs(["📑 AI分析・改善レポート", "📊 取得した競合データ一覧"])
+    tab1, tab2 = st.tabs(["📑 企画・改善レポート", "📊 取得した上位データ一覧"])
     with tab1:
         st.markdown(f'<div class="report-card">{report_text}</div>', unsafe_allow_html=True)
     with tab2:
@@ -908,6 +931,7 @@ if "analysis_result" in st.session_state:
         display_df = df[[c for c in display_cols if c in df.columns]].copy()
         display_df = display_df.rename(columns={
             'オーガニック順位': '順位',
+            '商品名': '返礼品名',
             'レビュー数': '感想数' if res_obj["portal"] == "ふるさとチョイス" else 'レビュー数',
             'レビュー評価': '評価'
         })
